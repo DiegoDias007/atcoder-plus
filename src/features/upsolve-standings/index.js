@@ -15,53 +15,9 @@ import {
 } from "./row-renderer.js";
 
 /**
- * Fire a speculative Wave-1 (`page=1`) prefetch at `document_start`, before the
- * standings HTML finishes parsing, using synchronously available `localStorage` state.
- * The main standings loader reuses these in-flight promises seamlessly once `endTimeMs` arrives.
- */
-export function startDocumentStartPrefetch({
-  contestId,
-  isVirtualStandings,
-  client,
-  isPageReload = false,
-}) {
-  if (isVirtualStandings || !contestId || !client?.prefetchContestWave1) return [];
-
-  const storedFavOnly = client.readStoredAtCoderFavOnly?.();
-  const favOnlyExpected =
-    typeof storedFavOnly === "boolean" ? storedFavOnly : client.readLastFavOnly?.() === true;
-  if (!favOnlyExpected) return [];
-
-  const favorites = client.readStoredFavorites?.() || [];
-  const lastUser = client.readLastUser?.() || null;
-  const targetUsers = buildTargetUsers(favorites, lastUser);
-  if (targetUsers.length === 0) return [];
-
-  const { entries } = client.readContestUserUpsolvesCache(contestId, targetUsers, {
-    forceStale: isPageReload,
-  });
-  const uncachedOrStale = targetUsers.filter((u) => !entries.get(u.toLowerCase())?.isFresh);
-  if (uncachedOrStale.length === 0) return [];
-
-  const cachedActiveUsers = new Set();
-  for (const [key, entry] of entries.entries()) {
-    if (entry.submissions.length > 0) {
-      cachedActiveUsers.add(key);
-    }
-  }
-
-  const prioritized = prioritizeTargetUsers(uncachedOrStale, {
-    currentUser: lastUser,
-    cachedActiveUsers,
-    activityStats: client.readUpsolveActivity?.(),
-  });
-
-  return client.prefetchContestWave1(contestId, prioritized);
-}
-
-/**
  * Orchestrates the continuous upsolved friends rows on finished AtCoder standings pages.
- * Fetches at most once per page load (static across alt-tab / Vue updates; reloads fetch fresh).
+ * Waits until AtCoder's standings table mounts before making network requests, and fetches
+ * at most once per page load (static across alt-tab / Vue updates; reloads revalidate via SWR).
  */
 export function createUpsolveStandingsFeature({
   contestId,
@@ -73,7 +29,6 @@ export function createUpsolveStandingsFeature({
 }) {
   let upsolveRows = [];
   let activeLoads = 0;
-  let hasHarvestedTable = false;
   let latestTaskScreenNames = [];
   const profileRequested = new Set();
   const startedUsersThisPage = new Set();
@@ -84,12 +39,6 @@ export function createUpsolveStandingsFeature({
       pageContext.get().endTimeMs ||
       (typeof document !== "undefined" ? parseContestEndTimeFromDom(document) : null)
     );
-  }
-
-  function isEarlyFavOnlyExpected(ctx) {
-    if (typeof ctx.vueFavOnly === "boolean") return ctx.vueFavOnly;
-    if (typeof ctx.storedFavOnly === "boolean") return ctx.storedFavOnly;
-    return client.readLastFavOnly?.() === true;
   }
 
   function rebuildUpsolveRows(endTimeMs) {
@@ -150,7 +99,6 @@ export function createUpsolveStandingsFeature({
   }
 
   function render({ tbody, totalCols, taskScreenNames }) {
-    hasHarvestedTable = true;
     removeUpsolveRows(tbody);
 
     const endTimeMs = getContestEndTimeMs();
@@ -163,7 +111,6 @@ export function createUpsolveStandingsFeature({
 
     const contestEnded = Boolean(endTimeMs && Date.now() > endTimeMs);
     const favOnly = isFavoritesOnlyActive(tbody, pageContext.get().vueFavOnly);
-    client.writeLastFavOnly?.(favOnly);
 
     if (isVirtualStandings || !contestEnded || !favOnly || upsolveRows.length === 0) {
       syncHiddenNonParticipantRows(tbody, new Set());
@@ -201,7 +148,7 @@ export function createUpsolveStandingsFeature({
   }
 
   async function maybeStartLoad({ tbody = null, taskScreenNames = [] } = {}) {
-    if (isVirtualStandings) return;
+    if (isVirtualStandings || !tbody) return;
     if (!pageContext.isReady()) return;
 
     if (taskScreenNames.length > 0) {
@@ -209,32 +156,19 @@ export function createUpsolveStandingsFeature({
     }
 
     const ctx = pageContext.get();
-    if (ctx.userScreenName) {
-      client.writeLastUser?.(ctx.userScreenName);
-    }
-    let favOnly = false;
-    if (tbody) {
-      hasHarvestedTable = true;
-      favOnly = isFavoritesOnlyActive(tbody, ctx.vueFavOnly);
-      client.writeLastFavOnly?.(favOnly);
-    } else {
-      favOnly = isEarlyFavOnlyExpected(ctx);
-    }
-    if (!favOnly) return;
+    if (!isFavoritesOnlyActive(tbody, ctx.vueFavOnly)) return;
 
     const endTimeMs = getContestEndTimeMs();
     if (!endTimeMs || Date.now() <= endTimeMs) return;
 
-    const { participants, nonParticipants } = tbody
-      ? collectFavoriteUserGroups(tbody)
-      : { participants: [], nonParticipants: [] };
+    const { participants, nonParticipants } = collectFavoriteUserGroups(tbody);
     const targetUsers = buildTargetUsers(
       [...participants, ...ctx.favorites, ...nonParticipants],
       ctx.userScreenName
     );
     const newTargetUsers = targetUsers.filter((u) => !startedUsersThisPage.has(u.toLowerCase()));
     if (newTargetUsers.length === 0) {
-      if (hasHarvestedTable && activeLoads === 0 && upsolveRows.length > 0) {
+      if (activeLoads === 0 && upsolveRows.length > 0) {
         hydrateMissingProfiles(upsolveRows, { allowNetwork: true });
       }
       return;
@@ -266,7 +200,7 @@ export function createUpsolveStandingsFeature({
       rebuildUpsolveRows(endTimeMs);
       if (upsolveRows.length > 0) {
         hydrateMissingProfiles(upsolveRows, {
-          allowNetwork: hasHarvestedTable && uncachedOrStale.length === 0 && activeLoads === 0,
+          allowNetwork: uncachedOrStale.length === 0 && activeLoads === 0,
         });
         scheduleRender();
       }
@@ -337,7 +271,7 @@ export function createUpsolveStandingsFeature({
       rebuildUpsolveRows(endTimeMs);
     } finally {
       activeLoads -= 1;
-      if (hasHarvestedTable && activeLoads === 0 && upsolveRows.length > 0) {
+      if (activeLoads === 0 && upsolveRows.length > 0) {
         hydrateMissingProfiles(upsolveRows, { allowNetwork: true });
       }
       scheduleRender();

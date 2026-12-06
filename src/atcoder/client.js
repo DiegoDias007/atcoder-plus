@@ -79,18 +79,17 @@ export function mergeSubmissions(freshSubmissions, cachedSubmissions) {
 const DEFAULT_UPSOLVE_CACHE_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_PROFILE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_MAX_CACHED_CONTESTS = 30;
-const DEFAULT_MAX_CONCURRENCY = 10;
-const DEFAULT_MIN_CONCURRENCY = 2;
-const DEFAULT_PROFILE_CONCURRENCY = 4;
+const DEFAULT_MAX_CONCURRENCY = 3;
+const DEFAULT_MIN_CONCURRENCY = 1;
+const DEFAULT_MIN_REQUEST_INTERVAL_MS = 250;
+const DEFAULT_PROFILE_CONCURRENCY = 2;
 const DEFAULT_MAX_PAGES_PER_USER = 5;
-const DEFAULT_RATE_LIMIT_BACKOFF_MS = 600;
+const DEFAULT_RATE_LIMIT_BACKOFF_MS = 1000;
 const DEFAULT_MAX_RATE_LIMIT_RETRIES = 3;
-const MAX_RETRY_AFTER_MS = 5_000;
+const MAX_RETRY_AFTER_MS = 10_000;
 const UPSOLVE_CONTEST_CACHE_PREFIX = "au_upsolve_contest_v1_";
 const UPSOLVE_CACHE_INDEX_KEY = "au_upsolve_index_v1";
 const UPSOLVE_ACTIVITY_KEY = "au_upsolve_activity_v1";
-const LAST_FAV_ONLY_KEY = "au_last_fav_only_v1";
-const LAST_USER_KEY = "au_last_user_v1";
 const MAX_TRACKED_ACTIVITY_USERS = 300;
 const MAX_ACTIVITY_CONTESTS_PER_USER = 10;
 
@@ -112,14 +111,16 @@ function parseRetryAfterMs(resp) {
 }
 
 /**
- * AIMD adaptive concurrency limiter with shared 429 cooldown.
- * Starts at `maxConcurrency` (exploiting HTTP/2 multiplexing), halves concurrency
- * on HTTP 429 with jittered exponential backoff, and recovers additively after
- * sustained clean responses.
+ * Paced AIMD adaptive concurrency limiter with shared 429 cooldown.
+ * Bounds both concurrency and request launch spacing (`minRequestIntervalMs`),
+ * halves concurrency on HTTP 429 with jittered exponential backoff, ignores
+ * pre-429 in-flight responses via a rate-limit epoch, and recovers additively
+ * after sustained clean responses.
  */
 function createAdaptiveLimiter({
   maxConcurrency,
   minConcurrency,
+  minRequestIntervalMs,
   baseBackoffMs,
   sleepImpl,
   nowImpl,
@@ -127,13 +128,17 @@ function createAdaptiveLimiter({
 }) {
   let limit = Math.max(1, maxConcurrency);
   const floor = Math.max(1, Math.min(minConcurrency, limit));
+  const intervalMs = Math.max(0, minRequestIntervalMs);
   let inFlight = 0;
   let consecutiveSuccesses = 0;
+  let rateLimitEpoch = 0;
   let cooldownPromise = null;
   let cooldownEndMs = 0;
+  let nextDispatchMs = 0;
   const waiters = [];
 
   function wakeWaiters() {
+    if (cooldownPromise) return;
     while (inFlight < limit && waiters.length > 0) {
       const next = waiters.shift();
       inFlight += 1;
@@ -161,8 +166,25 @@ function createAdaptiveLimiter({
         }
       }
 
+      let abortedForCooldown = false;
       try {
-        return await fn();
+        if (intervalMs > 0) {
+          const now = nowImpl();
+          const scheduledAt = Math.max(now, nextDispatchMs);
+          nextDispatchMs = scheduledAt + intervalMs;
+          const waitMs = scheduledAt - now;
+          if (waitMs > 0) {
+            await sleepImpl(waitMs);
+            if (cooldownPromise) {
+              abortedForCooldown = true;
+            }
+          }
+        }
+        if (abortedForCooldown) {
+          continue;
+        }
+        const requestEpoch = rateLimitEpoch;
+        return await fn(requestEpoch);
       } finally {
         inFlight = Math.max(0, inFlight - 1);
         wakeWaiters();
@@ -170,7 +192,10 @@ function createAdaptiveLimiter({
     }
   }
 
-  function onSuccess() {
+  function onSuccess(requestEpoch) {
+    if (cooldownPromise || requestEpoch !== rateLimitEpoch) {
+      return;
+    }
     consecutiveSuccesses += 1;
     if (limit < maxConcurrency && consecutiveSuccesses >= limit * 2) {
       limit += 1;
@@ -180,6 +205,7 @@ function createAdaptiveLimiter({
   }
 
   function onRateLimit(attempt, resp) {
+    rateLimitEpoch += 1;
     limit = Math.max(floor, Math.floor(limit / 2));
     consecutiveSuccesses = 0;
     const jitter = 0.85 + 0.3 * randomImpl();
@@ -193,6 +219,8 @@ function createAdaptiveLimiter({
         if (cooldownPromise === p) {
           cooldownPromise = null;
           cooldownEndMs = 0;
+          nextDispatchMs = 0;
+          wakeWaiters();
         }
       });
       cooldownPromise = p;
@@ -211,7 +239,7 @@ function createAdaptiveLimiter({
 
 /**
  * Deep AtCoder HTTP + caching client.
- * Handles submission pagination, adaptive HTTP/2 concurrency pooling, AIMD HTTP 429 retry,
+ * Handles submission pagination, paced adaptive concurrency pooling, AIMD HTTP 429 retry,
  * persistent per-user contest upsolve caching (LRU), and 24-hour user profile caching.
  */
 export function createAtCoderClient({
@@ -226,6 +254,7 @@ export function createAtCoderClient({
   randomImpl = Math.random,
   maxConcurrency = DEFAULT_MAX_CONCURRENCY,
   minConcurrency = DEFAULT_MIN_CONCURRENCY,
+  minRequestIntervalMs = DEFAULT_MIN_REQUEST_INTERVAL_MS,
   maxPagesPerUser = DEFAULT_MAX_PAGES_PER_USER,
   rateLimitBackoffMs = DEFAULT_RATE_LIMIT_BACKOFF_MS,
   maxRateLimitRetries = DEFAULT_MAX_RATE_LIMIT_RETRIES,
@@ -235,11 +264,11 @@ export function createAtCoderClient({
 } = {}) {
   const profileInFlight = new Map();
   const contestCacheMemory = new Map();
-  const prefetchedPage1 = new Map();
   let activityMemory = null;
   const limiter = createAdaptiveLimiter({
     maxConcurrency,
     minConcurrency,
+    minRequestIntervalMs,
     baseBackoffMs: rateLimitBackoffMs,
     sleepImpl,
     nowImpl,
@@ -256,76 +285,6 @@ export function createAtCoderClient({
 
   function getProfileCacheKey(username) {
     return `au_user_profile_v2_${username.toLowerCase()}`;
-  }
-
-  function readLastFavOnly() {
-    if (!localStorageImpl) return null;
-    try {
-      const raw = localStorageImpl.getItem(LAST_FAV_ONLY_KEY);
-      if (raw === "true") return true;
-      if (raw === "false") return false;
-      return null;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  function writeLastFavOnly(value) {
-    if (!localStorageImpl || typeof value !== "boolean") return;
-    try {
-      localStorageImpl.setItem(LAST_FAV_ONLY_KEY, value ? "true" : "false");
-    } catch (_) {
-      // Ignore storage quota errors
-    }
-  }
-
-  function readLastUser() {
-    if (!localStorageImpl) return null;
-    try {
-      const raw = localStorageImpl.getItem(LAST_USER_KEY);
-      return typeof raw === "string" && raw.trim().length > 0 ? raw.trim() : null;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  function writeLastUser(username) {
-    if (!localStorageImpl || typeof username !== "string" || username.trim().length === 0) return;
-    try {
-      localStorageImpl.setItem(LAST_USER_KEY, username.trim());
-    } catch (_) {
-      // Ignore storage quota errors
-    }
-  }
-
-  function readStoredFavorites() {
-    if (!localStorageImpl) return [];
-    try {
-      const raw = localStorageImpl.getItem("fav");
-      if (!raw) return [];
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed)
-        ? parsed.filter((u) => typeof u === "string" && u.trim().length > 0)
-        : [];
-    } catch (_) {
-      return [];
-    }
-  }
-
-  function readStoredAtCoderFavOnly() {
-    if (!localStorageImpl) return null;
-    try {
-      const raw = localStorageImpl.getItem("favOnly");
-      if (raw === "true") return true;
-      if (raw === "false") return false;
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (typeof parsed === "boolean") return parsed;
-      }
-      return null;
-    } catch (_) {
-      return null;
-    }
   }
 
   function readTasksStatusCache(contestId) {
@@ -596,15 +555,23 @@ export function createAtCoderClient({
   async function fetchWithRetry(url) {
     let resp = null;
     for (let attempt = 0; attempt <= maxRateLimitRetries; attempt++) {
-      resp = await limiter.run(() => fetchImpl(url, { credentials: "same-origin" }));
-      if (resp.status !== 429) {
-        if (resp.ok) {
-          limiter.onSuccess();
+      let cooldown = null;
+      resp = await limiter.run(async (requestEpoch) => {
+        const response = await fetchImpl(url, { credentials: "same-origin" });
+        if (response.status === 429) {
+          if (attempt < maxRateLimitRetries) {
+            cooldown = limiter.onRateLimit(attempt, response);
+          }
+        } else if (response.ok) {
+          limiter.onSuccess(requestEpoch);
         }
+        return response;
+      });
+      if (resp.status !== 429) {
         return resp;
       }
-      if (attempt < maxRateLimitRetries) {
-        await limiter.onRateLimit(attempt, resp);
+      if (cooldown) {
+        await cooldown;
       }
     }
     return resp;
@@ -638,62 +605,6 @@ export function createAtCoderClient({
     return { ok: true, status: resp.status, submissions, hasNextPage, userRatingClass };
   }
 
-  function getPrefetchKey(contestId, username) {
-    return `${contestId}:${username.toLowerCase()}`;
-  }
-
-  /**
-   * Speculatively prefetch page 1 for the top `waveSize` prioritized users at `document_start`,
-   * before `endTimeMs` or `#standings-tbody` are available. Aborts remaining queued wave requests
-   * immediately if AtCoder returns 401/403/404 (e.g. ongoing contest or restricted submissions).
-   */
-  function prefetchContestWave1(contestId, usernames, { waveSize = maxConcurrency } = {}) {
-    if (!contestId || !Array.isArray(usernames) || usernames.length === 0) return [];
-    const wave = usernames.slice(0, Math.max(0, waveSize));
-    const started = [];
-    let aborted = false;
-
-    for (const username of wave) {
-      const cacheKey = getPrefetchKey(contestId, username);
-      if (prefetchedPage1.has(cacheKey)) continue;
-
-      started.push(username);
-      const promise = (async () => {
-        if (aborted) {
-          return {
-            ok: false,
-            status: 0,
-            submissions: [],
-            hasNextPage: false,
-            userRatingClass: null,
-          };
-        }
-        try {
-          const parsed = await fetchParsedSubmissionsPage(contestId, username, 1);
-          if (
-            !parsed.ok &&
-            (parsed.status === 401 || parsed.status === 403 || parsed.status === 404)
-          ) {
-            aborted = true;
-          }
-          return parsed;
-        } catch (_) {
-          return {
-            ok: false,
-            status: 0,
-            submissions: [],
-            hasNextPage: false,
-            userRatingClass: null,
-          };
-        }
-      })();
-
-      prefetchedPage1.set(cacheKey, promise);
-    }
-
-    return started;
-  }
-
   async function fetchUserOutOfContestSubmissions(
     contestId,
     username,
@@ -706,22 +617,7 @@ export function createAtCoderClient({
     let reachedWatermark = false;
 
     for (let page = 1; page <= maxPagesPerUser; page++) {
-      let pageResult = null;
-      if (page === 1) {
-        const cacheKey = getPrefetchKey(contestId, username);
-        if (prefetchedPage1.has(cacheKey)) {
-          const prefetchedPromise = prefetchedPage1.get(cacheKey);
-          prefetchedPage1.delete(cacheKey);
-          const prefetched = await prefetchedPromise;
-          if (prefetched && prefetched.status !== 0) {
-            pageResult = prefetched;
-          }
-        }
-      }
-
-      if (!pageResult) {
-        pageResult = await fetchParsedSubmissionsPage(contestId, username, page);
-      }
+      const pageResult = await fetchParsedSubmissionsPage(contestId, username, page);
 
       if (!pageResult.ok) {
         if (page === 1) {
@@ -919,15 +815,8 @@ export function createAtCoderClient({
     writeContestUserUpsolveCache,
     readUpsolveActivity,
     recordUpsolveActivity,
-    readLastFavOnly,
-    writeLastFavOnly,
-    readLastUser,
-    writeLastUser,
-    readStoredFavorites,
-    readStoredAtCoderFavOnly,
     readTasksStatusCache,
     writeTasksStatusCache,
-    prefetchContestWave1,
     fetchContestOutOfContestSubmissions,
     fetchMyContestSubmissions,
     readCachedUserProfile,

@@ -150,6 +150,7 @@ test("AtCoder client deduplicates and caches user profile fetches in localStorag
 test("AtCoder client fetches /submissions/me pages and stops early when stopWhen is satisfied", async () => {
   const fetchedPages = [];
   const client = createAtCoderClient({
+    minRequestIntervalMs: 0,
     fetchImpl: async (url) => {
       fetchedPages.push(url);
       return { ok: true, status: 200, url, text: async () => url };
@@ -270,6 +271,7 @@ test("computeSubmissionWatermark disables incremental stop when cached submissio
 
   const fetchedPages = [];
   const client = createAtCoderClient({
+    minRequestIntervalMs: 0,
     fetchImpl: async (url) => {
       fetchedPages.push(url);
       return { ok: true, status: 200, text: async () => url };
@@ -335,8 +337,9 @@ test("AtCoder client applies AIMD concurrency backoff across multiple 429s and r
   let page1Attempts = 0;
 
   const client = createAtCoderClient({
-    maxConcurrency: 10,
-    minConcurrency: 2,
+    maxConcurrency: 4,
+    minConcurrency: 1,
+    minRequestIntervalMs: 0,
     rateLimitBackoffMs: 500,
     maxRateLimitRetries: 3,
     randomImpl: () => 0.5, // jitter = 1.0 exactly
@@ -368,9 +371,9 @@ test("AtCoder client applies AIMD concurrency backoff across multiple 429s and r
     }),
   });
 
-  assert.equal(client.getConcurrencyLimit(), 10);
+  assert.equal(client.getConcurrencyLimit(), 4);
 
-  // First user hits two consecutive 429s: 10 -> 5 (500ms) -> 2 (1000ms), then succeeds on attempt 3
+  // First user hits two consecutive 429s: 4 -> 2 (500ms) -> 1 (1000ms), then succeeds on attempt 3
   const fetched = new Map();
   await client.fetchContestOutOfContestSubmissions("abc400", ["bursty"], 1_000, {
     onUserFetched(username, res) {
@@ -381,9 +384,113 @@ test("AtCoder client applies AIMD concurrency backoff across multiple 429s and r
   assert.equal(page1Attempts, 3);
   assert.deepEqual(sleepDelays, [500, 1000]);
   assert.equal(fetched.get("bursty").submissions.length, 1);
-  assert.equal(client.getConcurrencyLimit(), 2);
+  assert.equal(client.getConcurrencyLimit(), 1);
 
-  // Next clean requests should additively recover concurrency (need 2*2=4 successes to go 2->3)
-  await client.fetchContestOutOfContestSubmissions("abc400", ["u1", "u2", "u3", "u4"], 1_000);
+  // Next clean requests should additively recover concurrency (need 1*2=2 successes to go 1->2;
+  // bursty's final attempt already counted as 1 post-429 success, so 1 more takes it to 2)
+  await client.fetchContestOutOfContestSubmissions("abc400", ["u1"], 1_000);
+  assert.equal(client.getConcurrencyLimit(), 2);
+});
+
+test("AtCoder client paces concurrent request launches by minRequestIntervalMs", async () => {
+  let now = 1_000;
+  const timers = [];
+  const dispatchTimes = [];
+  const sleepDelays = [];
+
+  const client = createAtCoderClient({
+    maxConcurrency: 3,
+    minRequestIntervalMs: 250,
+    nowImpl: () => now,
+    sleepImpl: (ms) => {
+      sleepDelays.push(ms);
+      return new Promise((resolve) => {
+        timers.push({ at: now + ms, resolve });
+        timers.sort((a, b) => a.at - b.at);
+      });
+    },
+    fetchImpl: async (url) => {
+      dispatchTimes.push(now);
+      return { ok: true, status: 200, text: async () => url };
+    },
+    parseHtml: (html) => html,
+    parseSubmissions: () => ({ submissions: [], hasNextPage: false, userRatingClass: null }),
+  });
+
   assert.equal(client.getConcurrencyLimit(), 3);
+
+  const runPromise = client.fetchContestOutOfContestSubmissions("abc400", ["u1", "u2", "u3"], 500);
+  await Promise.resolve();
+
+  while (timers.length > 0) {
+    const next = timers.shift();
+    now = next.at;
+    next.resolve();
+    for (let i = 0; i < 6; i++) {
+      await Promise.resolve();
+    }
+  }
+  await runPromise;
+
+  assert.deepEqual(sleepDelays, [250, 500]);
+  assert.deepEqual(dispatchTimes, [1_000, 1_250, 1_500]);
+});
+
+test("AtCoder client ignores pre-429 in-flight 200 responses so backoff is not undone prematurely", async () => {
+  const resolvers = new Map();
+  let releaseCooldown = null;
+  let u1Attempts = 0;
+
+  const client = createAtCoderClient({
+    maxConcurrency: 3,
+    minConcurrency: 1,
+    minRequestIntervalMs: 0,
+    rateLimitBackoffMs: 500,
+    maxRateLimitRetries: 1,
+    randomImpl: () => 0.5,
+    sleepImpl: () =>
+      new Promise((resolve) => {
+        releaseCooldown = resolve;
+      }),
+    fetchImpl: (url) =>
+      new Promise((resolve) => {
+        if (url.includes("f.User=u1")) {
+          u1Attempts++;
+          if (u1Attempts === 1) {
+            resolvers.set("u1_1", () => resolve({ ok: false, status: 429, text: async () => "" }));
+          } else {
+            resolvers.set("u1_2", () => resolve({ ok: true, status: 200, text: async () => url }));
+          }
+          return;
+        }
+        const key = url.includes("f.User=u2") ? "u2" : "u3";
+        resolvers.set(key, () => resolve({ ok: true, status: 200, text: async () => url }));
+      }),
+    parseHtml: (html) => html,
+    parseSubmissions: () => ({ submissions: [], hasNextPage: false, userRatingClass: null }),
+  });
+
+  const runPromise = client.fetchContestOutOfContestSubmissions("abc400", ["u1", "u2", "u3"], 500);
+  await Promise.resolve();
+
+  // All 3 requests are in flight under epoch 0. u1 hits 429 first: limit drops 3 -> 1.
+  resolvers.get("u1_1")();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(client.getConcurrencyLimit(), 1);
+
+  // Remaining pre-429 in-flight requests (u2, u3) finish with 200 during cooldown;
+  // they must NOT bump limit back up from 1 -> 2.
+  resolvers.get("u2")();
+  resolvers.get("u3")();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(client.getConcurrencyLimit(), 1);
+
+  // End cooldown and complete u1 retry (1 post-429 success; still needs 2 to recover)
+  releaseCooldown();
+  await new Promise((r) => setTimeout(r, 0));
+  resolvers.get("u1_2")();
+  await runPromise;
+
+  assert.equal(client.getConcurrencyLimit(), 1);
 });

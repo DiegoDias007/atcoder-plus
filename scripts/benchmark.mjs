@@ -8,13 +8,12 @@ import {
   prioritizeTargetUsers,
   sortUpsolveRows,
 } from "../src/features/upsolve-standings/aggregate.js";
-import { startDocumentStartPrefetch } from "../src/features/upsolve-standings/index.js";
 
 /**
  * Deterministic discrete-event simulator + benchmark for AtCoder Plus standings fetching.
- * Exercises the real production modules (`createAtCoderClient`, `startDocumentStartPrefetch`,
- * `computeSubmissionWatermark`, `mergeSubmissions`, `prioritizeTargetUsers`,
- * `aggregateUserUpsolves`) against a modeled HTTP/2 AtCoder origin.
+ * Exercises the real production modules (`createAtCoderClient`, `computeSubmissionWatermark`,
+ * `mergeSubmissions`, `prioritizeTargetUsers`, `aggregateUserUpsolves`) against a modeled
+ * AtCoder origin.
  */
 
 const CONFIG = {
@@ -228,11 +227,9 @@ function createOriginServer(clock, userPages, { rateLimitWindowMs = null } = {})
 /**
  * Simulate one standings visit under a given combination of options:
  * - opt1: persistent per-user localStorage cache + SWR
- * - opt2: early start at document_end=200ms (vs tableReadyMs)
  * - opt3: incremental delta pagination
  * - opt4: prioritize active upsolvers + defer profile hydration
- * - coldOpt2: HTTP/2 concurrency 10 + AIMD 3-retry 429 backoff (vs concurrency 6 + 1 retry)
- * - coldOpt3: document_start=10ms Wave-1 prefetch
+ * - paced: paced low-concurrency limiter (conc=3, min=1, 250ms spacing) vs unpaced conc=6
  */
 async function simulateVisit({
   flags,
@@ -246,7 +243,7 @@ async function simulateVisit({
   knownActivity = false,
   rateLimitWindowMs = null,
 }) {
-  const { opt1, opt2, opt3, opt4, coldOpt2 = false, coldOpt3 = false } = flags;
+  const { opt1, opt3, opt4, paced = false } = flags;
 
   const pagesCopy = new Map();
   for (const [u, pages] of workload.userPages.entries()) {
@@ -288,14 +285,14 @@ async function simulateVisit({
     sleepImpl: (ms) => clock.wait(ms),
     nowImpl: () => nowBase + clock.now(),
     randomImpl: () => 0.5, // Deterministic jitter = 1.0x
-    maxConcurrency: coldOpt2 ? 10 : 6,
-    minConcurrency: coldOpt2 ? 2 : 6,
-    maxRateLimitRetries: coldOpt2 ? 3 : 1,
-    rateLimitBackoffMs: 600,
+    maxConcurrency: paced ? 3 : 6,
+    minConcurrency: paced ? 1 : 6,
+    minRequestIntervalMs: paced ? 250 : 0,
+    maxRateLimitRetries: paced ? 3 : 1,
+    rateLimitBackoffMs: paced ? 1000 : 600,
     upsolveCacheTtlMs: 5 * 60 * 1000,
   });
 
-  client.writeLastUser(workload.currentUser);
   if (knownActivity) {
     for (const u of workload.upsolvers) {
       client.recordUpsolveActivity(u, "abc398", true);
@@ -303,7 +300,7 @@ async function simulateVisit({
     }
   }
 
-  const startAtMs = opt2 ? CONFIG.documentEndMs : tableReadyMs;
+  const startAtMs = tableReadyMs;
   const visibleUpsolvers = new Set();
   const fetchedUsers = new Set();
   const userSubs = new Map();
@@ -344,19 +341,7 @@ async function simulateVisit({
   }
 
   const runPromise = (async () => {
-    // Cold-Start #3: fire Wave-1 page=1 prefetch at document_start=10ms
-    if (coldOpt3) {
-      await clock.wait(CONFIG.documentStartMs);
-      startDocumentStartPrefetch({
-        contestId: CONFIG.contestId,
-        isVirtualStandings: false,
-        client,
-        isPageReload: isReload,
-      });
-      await clock.wait(Math.max(0, startAtMs - clock.now()));
-    } else {
-      await clock.wait(startAtMs);
-    }
+    await clock.wait(startAtMs);
 
     let usersToFetch = [...users];
     let baselineCacheHit = false;
@@ -534,37 +519,18 @@ async function main() {
 
   const coldVariants = [
     {
-      name: "0. Original Baseline (conc=6, table_ready)",
-      flags: {
-        opt1: false,
-        opt2: false,
-        opt3: false,
-        opt4: false,
-        coldOpt2: false,
-        coldOpt3: false,
-      },
+      name: "0. Original Baseline (conc=6, unpaced, no priority)",
+      flags: { opt1: false, opt3: false, opt4: false, paced: false },
     },
     {
-      name: "1. Previous (Opts 1-4, conc=6, doc_end)",
-      flags: { opt1: true, opt2: true, opt3: true, opt4: true, coldOpt2: false, coldOpt3: false },
-    },
-    {
-      name: "2. + Cold #2 only (HTTP/2 conc=10 + AIMD)",
-      flags: { opt1: true, opt2: true, opt3: true, opt4: true, coldOpt2: true, coldOpt3: false },
-    },
-    {
-      name: "3. + Cold #3 only (doc_start Wave-1)",
-      flags: { opt1: true, opt2: true, opt3: true, opt4: true, coldOpt2: false, coldOpt3: true },
-    },
-    {
-      name: "4. Full Stack (Opts 1-4 + Cold #2 + #3)",
-      flags: { opt1: true, opt2: true, opt3: true, opt4: true, coldOpt2: true, coldOpt3: true },
+      name: "1. Paced Production (conc=3, 250ms spacing, SWR+delta+priority)",
+      flags: { opt1: true, opt3: true, opt4: true, paced: true },
     },
   ];
 
-  console.log("AtCoder Plus Cold-Start Standings Fetch Benchmark (HTTP/2)");
+  console.log("AtCoder Plus Cold-Start Standings Fetch Benchmark");
   console.log(
-    `Timing: document_start=${CONFIG.documentStartMs}ms, document_end=${CONFIG.documentEndMs}ms, sub_page=${CONFIG.subPageLatencyMs}ms, profile=${CONFIG.profileLatencyMs}ms\n`
+    `Timing: table_ready=${CONFIG.tableReadyMs}ms, sub_page=${CONFIG.subPageLatencyMs}ms, profile=${CONFIG.profileLatencyMs}ms\n`
   );
 
   // Cold-Start A: 31 users (8 upsolvers, 39 pages), fast contest table (550ms)
@@ -623,12 +589,12 @@ async function main() {
   const rateLimitRows = [];
   const burstVariants = [
     {
-      name: "Previous (conc=6, 1 fixed retry, no AIMD)",
-      flags: { opt1: true, opt2: true, opt3: true, opt4: true, coldOpt2: false, coldOpt3: false },
+      name: "Unpaced (conc=6, 1 fixed retry, no AIMD)",
+      flags: { opt1: true, opt3: true, opt4: true, paced: false },
     },
     {
-      name: "Full Stack (conc=10, AIMD 3-retry + doc_start)",
-      flags: { opt1: true, opt2: true, opt3: true, opt4: true, coldOpt2: true, coldOpt3: true },
+      name: "Paced Production (conc=3, 250ms spacing, epoch AIMD 3-retry)",
+      flags: { opt1: true, opt3: true, opt4: true, paced: true },
     },
   ];
   for (const v of burstVariants) {
@@ -640,7 +606,7 @@ async function main() {
       sessionStorage: createMemoryStorage(),
       tableReadyMs: CONFIG.tableReadyMs,
       knownActivity: true,
-      rateLimitWindowMs: { start: 300, end: 1100 },
+      rateLimitWindowMs: { start: 1000, end: 1800 },
     });
     rateLimitRows.push({
       Variant: v.name,

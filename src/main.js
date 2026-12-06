@@ -4,13 +4,10 @@ import {
   createStandingsObserver,
   getStandingsTable,
 } from "./atcoder/standings-dom.js";
-import { createPageContext, detectPageReload } from "./bridge/page-context.js";
+import { createPageContext } from "./bridge/page-context.js";
 import { syncSolvedColumn } from "./features/solved-column/index.js";
 import { mountTasksStatusFeature } from "./features/tasks-status/index.js";
-import {
-  createUpsolveStandingsFeature,
-  startDocumentStartPrefetch,
-} from "./features/upsolve-standings/index.js";
+import { createUpsolveStandingsFeature } from "./features/upsolve-standings/index.js";
 
 function matchStandingsRoute(pathname) {
   const match = pathname.match(/^\/contests\/([^/]+)\/standings(\/([^/?#]+))?/);
@@ -80,25 +77,17 @@ function mountStandingsFeatures({ contestId, isVirtualStandings, client }) {
     upsolveFeature.maybeStartLoad({ tbody, taskScreenNames });
   }
 
-  pageContext.onChange(() => {
-    upsolveFeature.maybeStartLoad({ tbody: null, taskScreenNames });
-    observer.schedule();
-  });
-  upsolveFeature.maybeStartLoad({ tbody: null, taskScreenNames });
+  pageContext.onChange(() => observer.schedule());
   observer.schedule();
 }
 
 function boot() {
   const standingsRoute = matchStandingsRoute(window.location.pathname);
   if (standingsRoute) {
-    const client = createAtCoderClient();
-    startDocumentStartPrefetch({
-      contestId: standingsRoute.contestId,
-      isVirtualStandings: standingsRoute.isVirtualStandings,
-      client,
-      isPageReload: detectPageReload(),
+    onDomReady(() => {
+      const client = createAtCoderClient();
+      mountStandingsFeatures({ ...standingsRoute, client });
     });
-    onDomReady(() => mountStandingsFeatures({ ...standingsRoute, client }));
     return;
   }
 

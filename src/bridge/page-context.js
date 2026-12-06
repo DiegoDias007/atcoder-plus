@@ -1,7 +1,7 @@
 const BRIDGE_SOURCE = "atcoder-upsolve-bridge";
 const CONTENT_SOURCE = "atcoder-upsolve-content";
 
-export function detectPageReload() {
+function detectPageReload() {
   try {
     const navEntries = performance.getEntriesByType?.("navigation");
     if (navEntries && navEntries.length > 0) {
@@ -25,7 +25,6 @@ export function createPageContext(contestId, { readyTimeoutMs = 400 } = {}) {
     endTimeMs: null,
     favorites: [],
     vueFavOnly: null,
-    storedFavOnly: null,
   };
   let contextReceived = false;
   let contextWaitExpired = false;
