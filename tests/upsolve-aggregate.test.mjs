@@ -204,17 +204,19 @@ test("aggregateUserUpsolves links accepted task to the latest out-of-contest AC 
   assert.equal(agg.taskResults.abc400_c.submissionUrl, "/contests/abc400/submissions/102");
 });
 
-test("sortUpsolveRows orders by totalScore desc, solvedCount desc, totalWrong asc, username asc", () => {
+test("sortUpsolveRows orders by solvedCount desc, totalScore desc, totalWrong asc, username asc", () => {
   const sorted = sortUpsolveRows([
     { username: "friend6", totalScore: 0, solvedCount: 0, totalWrong: 1 },
+    { username: "DiegoDias007", totalScore: 600, solvedCount: 1, totalWrong: 0 },
+    { username: "friend2", totalScore: 500, solvedCount: 2, totalWrong: 0 },
     { username: "friend7", totalScore: 600, solvedCount: 3, totalWrong: 2 },
     { username: "alice", totalScore: 600, solvedCount: 3, totalWrong: 0 },
-    { username: "bob", totalScore: 600, solvedCount: 2, totalWrong: 0 },
+    { username: "bob", totalScore: 700, solvedCount: 2, totalWrong: 0 },
   ]);
 
   assert.deepEqual(
     sorted.map((r) => r.username),
-    ["alice", "friend7", "bob", "friend6"]
+    ["alice", "friend7", "bob", "friend2", "DiegoDias007", "friend6"]
   );
 });
 

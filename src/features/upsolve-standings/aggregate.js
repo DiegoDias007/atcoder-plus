@@ -184,15 +184,15 @@ export function aggregateUserUpsolves(username, submissions, endTimeMs, allowedT
 
 /**
  * Sort upsolve rows:
- * 1. Higher totalScore first
- * 2. Higher solvedCount first
+ * 1. Higher solvedCount first
+ * 2. Higher totalScore first
  * 3. Lower totalWrong first
  * 4. Username alphabetically (case-insensitive)
  */
 export function sortUpsolveRows(rows) {
   return [...rows].sort((a, b) => {
-    if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
     if (b.solvedCount !== a.solvedCount) return b.solvedCount - a.solvedCount;
+    if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
     if (a.totalWrong !== b.totalWrong) return a.totalWrong - b.totalWrong;
     return a.username.toLowerCase().localeCompare(b.username.toLowerCase());
   });
