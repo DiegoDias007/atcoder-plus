@@ -280,7 +280,7 @@ export function createAtCoderClient({
   }
 
   function getTasksStatusCacheKey(contestId) {
-    return `au_tasks_status_v1_${contestId}`;
+    return `au_tasks_status_v2_${contestId}`;
   }
 
   function getProfileCacheKey(username) {

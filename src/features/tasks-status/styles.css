@@ -1,15 +1,45 @@
-tr.au-task-ac > td {
-  background-color: #dff0d8 !important;
+.au-tasks-status-table > thead > tr > th:first-child,
+.au-tasks-status-table > tbody > tr > td:first-child {
+  padding-left: 12px;
 }
 
-table.table-hover > tbody > tr.au-task-ac:hover > td {
-  background-color: #d0e9c6 !important;
+td.au-task-bar-ac {
+  box-shadow: inset 4px 0 0 #5cb85c;
 }
 
-tr.au-task-attempted > td {
-  background-color: #f2dede !important;
+td.au-task-bar-warn {
+  box-shadow: inset 4px 0 0 #f0ad4e;
 }
 
-table.table-hover > tbody > tr.au-task-attempted:hover > td {
-  background-color: #ebcccc !important;
+td.au-task-bar-pending {
+  box-shadow: inset 4px 0 0 #777;
+}
+
+.au-task-name-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.au-task-name-main {
+  min-width: 0;
+}
+
+.au-task-status-badge {
+  flex-shrink: 0;
+  display: inline-block;
+  vertical-align: middle;
+  cursor: default;
+}
+
+.au-task-status-tooltip {
+  position: fixed;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.au-task-status-tooltip .tooltip-inner {
+  max-width: none;
+  white-space: nowrap;
 }
