@@ -19,6 +19,26 @@ td.au-solved-cell {
   color: #333;
 }
 
+.au-dash {
+  color: #888;
+}
+
+tr.au-hidden-row {
+  display: none !important;
+}
+
+.table-striped
+  > tbody:has(> tr.au-hidden-row)
+  > tr:not(.info):not(.warning):not(:hover):nth-child(even of :not(.au-hidden-row)) {
+  background-color: transparent;
+}
+
+.table-striped
+  > tbody:has(> tr.au-hidden-row)
+  > tr:not(.info):not(.warning):not(:hover):nth-child(odd of :not(.au-hidden-row)) {
+  background-color: #f9f9f9;
+}
+
 td.standings-result > p.au-result-line {
   margin: 0;
 }

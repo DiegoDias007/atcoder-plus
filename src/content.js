@@ -37,6 +37,10 @@ function init() {
     },
     userMeta: new Map(), // lowercase username -> { ratingClass, flagSrc, prefixNodes, displayName }
     selfRowClasses: [], // native highlight class(es) harvested from the logged-in user's row
+    dashTemplates: {
+      result: null, // { className, innerNode } harvested from a native unattempted task cell
+      rank: null, // { className, innerNode } harvested from a native non-participant rank cell
+    },
     taskScreenNames: [], // ordered list matching task header columns
     upsolveRows: [],
     loading: false,
@@ -330,8 +334,63 @@ function init() {
     return nodes;
   }
 
+  function captureDashTemplate(cell) {
+    if (!cell || (cell.textContent || "").trim() !== "-") return null;
+    const firstEl = cell.firstElementChild;
+    let innerNode = null;
+    if (firstEl && (firstEl.textContent || "").trim() === "-") {
+      innerNode = firstEl.cloneNode(true);
+      if (innerNode.tagName === "P") {
+        innerNode.classList.add("au-result-line");
+      }
+    }
+    let color = null;
+    try {
+      color = window.getComputedStyle(firstEl || cell).color || null;
+    } catch (_) {
+      // Ignore computed style errors in non-browser environments
+    }
+    return {
+      className: cell.className,
+      innerNode,
+      color,
+    };
+  }
+
+  function applyDashCell(td, kind, fallbackClassName) {
+    const tpl = state.dashTemplates[kind];
+    if (tpl) {
+      td.className = tpl.className || fallbackClassName;
+      if (tpl.innerNode) {
+        const clone = tpl.innerNode.cloneNode(true);
+        if (tpl.color) clone.style.color = tpl.color;
+        td.appendChild(clone);
+      } else {
+        const span = document.createElement("span");
+        span.className = "au-dash";
+        if (tpl.color) span.style.color = tpl.color;
+        span.textContent = "-";
+        td.appendChild(span);
+      }
+      return;
+    }
+
+    td.className = fallbackClassName;
+    if (kind === "result") {
+      const p = document.createElement("p");
+      p.className = "au-result-line au-dash";
+      p.textContent = "-";
+      td.appendChild(p);
+    } else {
+      const span = document.createElement("span");
+      span.className = "au-dash";
+      span.textContent = "-";
+      td.appendChild(span);
+    }
+  }
+
   /**
-   * Harvest rating color classes, flags, rating icons, and self-row classes from native DOM rows.
+   * Harvest rating color classes, flags, rating icons, dash templates, and self-row classes from native DOM rows.
    */
   function harvestUserMetaFromDom(tbody) {
     if (!tbody) return;
@@ -339,6 +398,24 @@ function init() {
     const currentUserKey = state.context.userScreenName?.toLowerCase() || null;
 
     for (const row of rows) {
+      if (!state.dashTemplates.rank && isNonParticipantRow(row)) {
+        const rankCell = row.querySelector("td.standings-rank");
+        const tpl = captureDashTemplate(rankCell);
+        if (tpl) state.dashTemplates.rank = tpl;
+      }
+
+      if (!state.dashTemplates.result && !isNonParticipantRow(row) && !isSummaryRow(row)) {
+        const resultCells = row.querySelectorAll("td.standings-result");
+        for (const cell of resultCells) {
+          if (cell.dataset.auCol === "solved" || (cell.colSpan || 1) > 1) continue;
+          const tpl = captureDashTemplate(cell);
+          if (tpl) {
+            state.dashTemplates.result = tpl;
+            break;
+          }
+        }
+      }
+
       const userLink = row.querySelector('a[href^="/users/"]');
       if (!userLink) continue;
       const username = (userLink.textContent || "").trim();
@@ -623,8 +700,7 @@ function init() {
 
     // 1. Rank cell: "-" (matches native AtCoder non-participant rows)
     const rankTd = document.createElement("td");
-    rankTd.className = "standings-rank";
-    rankTd.textContent = "-";
+    applyDashCell(rankTd, "rank", "standings-rank");
     tr.appendChild(rankTd);
 
     // 2. User cell: [native flag & rating icon] * username
@@ -700,7 +776,7 @@ function init() {
       const res = row.taskResults[taskScreenName];
 
       if (!res) {
-        taskTd.textContent = "-";
+        applyDashCell(taskTd, "result", "standings-result");
       } else {
         const taskP = document.createElement("p");
         taskP.className = "au-result-line";
@@ -742,12 +818,25 @@ function init() {
     const renderedCols = 4 + state.taskScreenNames.length;
     for (let extra = renderedCols; extra < totalCols; extra++) {
       const padTd = document.createElement("td");
-      padTd.className = "standings-result";
-      padTd.textContent = "-";
+      applyDashCell(padTd, "result", "standings-result");
       tr.appendChild(padTd);
     }
 
     return tr;
+  }
+
+  function syncHiddenNonParticipantRows(tbody, hiddenUsersSet) {
+    for (const row of tbody.children) {
+      if (row.tagName !== "TR" || row.dataset.auUpsolve) continue;
+      if (!isNonParticipantRow(row)) {
+        row.classList.remove("au-hidden-row");
+        continue;
+      }
+      const userLink = row.querySelector('a[href^="/users/"]');
+      const name = (userLink ? userLink.textContent : row.children[1]?.textContent || "").trim();
+      const shouldHide = Boolean(name && hiddenUsersSet.has(name.toLowerCase()));
+      row.classList.toggle("au-hidden-row", shouldHide);
+    }
   }
 
   function renderAll() {
@@ -768,8 +857,13 @@ function init() {
       const favOnly = isFavoritesOnlyActive(tbody);
 
       if (isVirtualStandings || !contestEnded || !favOnly || state.upsolveRows.length === 0) {
+        syncHiddenNonParticipantRows(tbody, new Set());
         return;
       }
+
+      // Hide bottom non-participant "-" rows for users who already appear in the upsolved list
+      const upsolvedUsers = new Set(state.upsolveRows.map((r) => r.username.toLowerCase()));
+      syncHiddenNonParticipantRows(tbody, upsolvedUsers);
 
       // Find insertion anchor: right above the first non-participant "-" row
       // (or right above any footer summary row inside tbody)
