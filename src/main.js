@@ -7,6 +7,7 @@ import {
 } from "./atcoder/standings-dom.js";
 import { createPageContext } from "./bridge/page-context.js";
 import { mountActivityHeatmapFeature } from "./features/activity-heatmap/index.js";
+import { mountProblemRatingsFeature } from "./features/problem-ratings/index.js";
 import { syncSolvedColumn } from "./features/solved-column/index.js";
 import { mountTasksStatusFeature } from "./features/tasks-status/index.js";
 import { createUpsolveStandingsFeature } from "./features/upsolve-standings/index.js";
@@ -121,6 +122,10 @@ function boot() {
     onDomReady(() => {
       const problemsClient = createProblemsClient();
       mountActivityHeatmapFeature({
+        urlHandle: profileRoute.urlHandle,
+        problemsClient,
+      });
+      mountProblemRatingsFeature({
         urlHandle: profileRoute.urlHandle,
         problemsClient,
       });

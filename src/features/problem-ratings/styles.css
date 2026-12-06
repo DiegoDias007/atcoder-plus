@@ -1,0 +1,150 @@
+.au-ratings-section {
+  margin-top: 24px;
+}
+
+.au-ratings-heading-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.au-ratings-heading {
+  margin: 0;
+}
+
+.au-ratings-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.au-ratings-status {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.btn.btn-sm.au-ratings-refresh {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  line-height: 1;
+  color: #555;
+}
+
+.au-ratings-refresh .glyphicon-refresh {
+  position: static;
+  top: 0;
+  display: block;
+  line-height: 1;
+  transform-origin: center;
+}
+
+.au-ratings-refresh.is-loading .glyphicon-refresh {
+  animation: au-activity-spin 0.9s linear infinite;
+}
+
+.au-ratings-panel {
+  margin-bottom: 16px;
+  border-color: #ddd;
+  box-shadow: 0 1px 1px rgba(0, 0, 0, 0.04);
+}
+
+.au-ratings-panel-body {
+  padding: 14px 18px 14px;
+}
+
+.au-ratings-legend {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: #555;
+}
+
+.au-ratings-legend-swatch {
+  display: inline-block;
+  width: 28px;
+  height: 10px;
+  background-color: #cccccc;
+  border: 1px solid #444444;
+}
+
+.au-ratings-chart-wrap {
+  position: relative;
+}
+
+.au-ratings-svg-scroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: 2px;
+}
+
+.au-ratings-svg {
+  display: block;
+  width: 100%;
+  min-width: 580px;
+  height: auto;
+  user-select: none;
+}
+
+.au-ratings-grid-line,
+.au-ratings-grid-line-v {
+  stroke: #e6e6e6;
+  stroke-width: 1;
+}
+
+.au-ratings-axis-line {
+  stroke: #cccccc;
+  stroke-width: 1;
+}
+
+.au-ratings-axis-label {
+  fill: #666666;
+  font-size: 11px;
+  font-family: inherit;
+}
+
+.au-ratings-bar {
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+  transition: opacity 80ms ease;
+  outline: none;
+}
+
+.au-ratings-bar:hover,
+.au-ratings-bar:focus {
+  opacity: 0.82;
+  stroke-width: 1.5;
+}
+
+.au-ratings-tooltip {
+  position: absolute;
+  z-index: 20;
+  pointer-events: none;
+  padding: 5px 9px;
+  border-radius: 3px;
+  background-color: rgba(36, 41, 46, 0.95);
+  color: #fff;
+  font-size: 12px;
+  line-height: 1.3;
+  white-space: nowrap;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+}
+
+.au-ratings-empty {
+  padding: 36px 12px;
+  text-align: center;
+  font-size: 13px;
+}
+
+.au-ratings-error {
+  margin-top: 8px;
+  font-size: 12px;
+}
