@@ -37,7 +37,7 @@ export function buildTargetUsers(favorites, currentUser) {
  *   - `score = max score among out-of-contest AC submissions for that task`
  *   - `wrongCount = number of non-AC, non-CE/WJ submissions after `endTimeMs`
  *     that occurred BEFORE the earliest out-of-contest AC.
- *   - `submissionUrl = URL of the highest-scoring (or earliest) out-of-contest AC.
+ *   - `submissionUrl = URL of the latest out-of-contest AC.`
  * - `totalWrong` sums only wrong attempts on accepted problems (matching AtCoder's
  *   standings penalty display next to Score).
  * - Otherwise, if the user has non-CE/WJ attempts after `endTimeMs`:
@@ -88,20 +88,24 @@ export function aggregateUserUpsolves(username, submissions, endTimeMs, allowedT
         }
       }
 
-      let bestAc = list[firstAcIndex];
+      let maxScore = list[firstAcIndex].score;
+      let latestAc = list[firstAcIndex];
       for (let i = firstAcIndex + 1; i < list.length; i++) {
-        if (list[i].status === "AC" && list[i].score > bestAc.score) {
-          bestAc = list[i];
+        if (list[i].status === "AC") {
+          if (list[i].score > maxScore) {
+            maxScore = list[i].score;
+          }
+          latestAc = list[i];
         }
       }
 
       taskResults[taskScreenName] = {
         accepted: true,
-        score: bestAc.score,
+        score: maxScore,
         wrongCount: wrongBeforeAc,
-        submissionUrl: bestAc.submissionUrl || null,
+        submissionUrl: latestAc.submissionUrl || null,
       };
-      totalScore += bestAc.score;
+      totalScore += maxScore;
       solvedCount += 1;
       totalWrong += wrongBeforeAc;
       hasAnyActivity = true;

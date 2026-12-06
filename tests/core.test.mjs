@@ -163,6 +163,39 @@ test("aggregateUserUpsolves keeps totalWrong at 0 when user only has unsolved at
   assert.equal(agg.taskResults.abc400_f.wrongCount, 2);
 });
 
+test("aggregateUserUpsolves links accepted task to the latest out-of-contest AC submission", () => {
+  const endTimeMs = Date.parse("2026-04-12T22:40:00+09:00");
+  const submissions = [
+    {
+      timestampMs: Date.parse("2026-04-12T22:50:00+09:00"),
+      taskScreenName: "abc400_c",
+      score: 300,
+      status: "AC",
+      submissionUrl: "/contests/abc400/submissions/100",
+    },
+    {
+      timestampMs: Date.parse("2026-04-12T23:05:00+09:00"),
+      taskScreenName: "abc400_c",
+      score: 0,
+      status: "WA",
+      submissionUrl: "/contests/abc400/submissions/101",
+    },
+    {
+      timestampMs: Date.parse("2026-04-12T23:20:00+09:00"),
+      taskScreenName: "abc400_c",
+      score: 300,
+      status: "AC",
+      submissionUrl: "/contests/abc400/submissions/102",
+    },
+  ];
+
+  const agg = Logic.aggregateUserUpsolves("friend2", submissions, endTimeMs, null);
+  assert.equal(agg.taskResults.abc400_c.accepted, true);
+  assert.equal(agg.taskResults.abc400_c.score, 300);
+  assert.equal(agg.taskResults.abc400_c.wrongCount, 0);
+  assert.equal(agg.taskResults.abc400_c.submissionUrl, "/contests/abc400/submissions/102");
+});
+
 test("sortUpsolveRows orders by totalScore desc, solvedCount desc, totalWrong asc, username asc", () => {
   const sorted = Logic.sortUpsolveRows([
     { username: "friend6", totalScore: 0, solvedCount: 0, totalWrong: 1 },

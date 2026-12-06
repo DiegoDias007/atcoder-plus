@@ -107,6 +107,62 @@ export function parseSubmissionsDocument(doc) {
 }
 
 /**
+ * Parse an AtCoder user profile page (`/users/<username>`) to extract rating color,
+ * country flag, and rating icon (chevron/crown) for non-participants who upsolved.
+ */
+export function parseUserProfileDocument(doc, username) {
+  if (!doc) return { ratingClass: null, flagSrc: null, iconSrc: null };
+
+  const targetLower = typeof username === "string" ? username.trim().toLowerCase() : "";
+  const container = doc.getElementById?.("main-container") || doc.body || doc;
+
+  // Locate the user's main profile link (avoiding navbar links)
+  let userLink = null;
+  const candidateLinks = container.querySelectorAll('a.username[href^="/users/"]');
+  for (const link of candidateLinks) {
+    const text = (link.textContent || "").trim().toLowerCase();
+    if (!targetLower || text === targetLower) {
+      userLink = link;
+      break;
+    }
+  }
+  if (!userLink && candidateLinks.length > 0) {
+    userLink = candidateLinks[0];
+  }
+
+  let ratingClass = null;
+  if (userLink) {
+    const span = userLink.querySelector('span[class*="user-"]');
+    if (span) {
+      ratingClass = Array.from(span.classList).find((c) => c.startsWith("user-")) || null;
+    }
+  }
+  if (!ratingClass) {
+    const dlSpan = container.querySelector('.dl-table span[class*="user-"]');
+    if (dlSpan) {
+      ratingClass = Array.from(dlSpan.classList).find((c) => c.startsWith("user-")) || null;
+    }
+  }
+
+  const headerScope = userLink?.closest?.("h3, h2, .col-md-3") || container;
+  const flagImg = headerScope.querySelector('img[src*="/flag/"]');
+  const flagSrc = flagImg ? flagImg.getAttribute("src") : null;
+
+  let iconSrc = null;
+  const imgs = headerScope.querySelectorAll("img[src]");
+  for (const img of imgs) {
+    const src = img.getAttribute("src") || "";
+    if (src.includes("/flag/") || img.className?.includes("fav")) continue;
+    if (src.includes("/icon/") || src.includes("crown") || src.includes("rank")) {
+      iconSrc = src;
+      break;
+    }
+  }
+
+  return { ratingClass, flagSrc, iconSrc };
+}
+
+/**
  * Parse contest endTime from the DOM's `.contest-duration` element as a fallback
  * when `window.endTime` is not exposed.
  */
