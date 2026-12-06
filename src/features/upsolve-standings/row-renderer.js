@@ -120,26 +120,22 @@ export function buildUpsolveUserRow(
   userTd.className = "standings-username";
   const meta = harvester.getUserMeta(row.username);
 
-  if (meta?.prefixNodes?.length > 0) {
-    for (const node of meta.prefixNodes) {
-      userTd.appendChild(node.cloneNode(true));
-      userTd.appendChild(document.createTextNode(" "));
+  if (meta?.flagSrc) {
+    const img = document.createElement("img");
+    img.src = meta.flagSrc;
+    img.alt = "";
+    userTd.appendChild(img);
+    userTd.appendChild(document.createTextNode(" "));
+  }
+  if (meta?.iconSrc) {
+    const iconImg = document.createElement("img");
+    iconImg.src = meta.iconSrc;
+    if (meta.iconSrc.includes("/assets/user/")) {
+      iconImg.className = "user-rating-stage-s";
     }
-  } else {
-    if (meta?.flagSrc) {
-      const img = document.createElement("img");
-      img.src = meta.flagSrc;
-      img.alt = "";
-      userTd.appendChild(img);
-      userTd.appendChild(document.createTextNode(" "));
-    }
-    if (meta?.iconSrc) {
-      const iconImg = document.createElement("img");
-      iconImg.src = meta.iconSrc;
-      iconImg.alt = "";
-      userTd.appendChild(iconImg);
-      userTd.appendChild(document.createTextNode(" "));
-    }
+    iconImg.alt = "";
+    userTd.appendChild(iconImg);
+    userTd.appendChild(document.createTextNode(" "));
   }
 
   const star = document.createElement("span");

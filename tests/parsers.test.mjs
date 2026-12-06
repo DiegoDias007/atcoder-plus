@@ -3,7 +3,9 @@ import test from "node:test";
 import {
   extractSubmissionId,
   extractTaskScreenName,
+  normalizeStandingsFlagSrc,
   parseAtCoderTimestamp,
+  parseUserProfileDocument,
 } from "../src/atcoder/parsers.js";
 
 test("parseAtCoderTimestamp parses JST and ISO formats accurately", () => {
@@ -34,4 +36,69 @@ test("extractSubmissionId extracts numeric IDs from AtCoder submission URLs", ()
   );
   assert.equal(extractSubmissionId("/contests/abc400/submissions/me"), null);
   assert.equal(extractSubmissionId(null), null);
+});
+
+test("normalizeStandingsFlagSrc maps 32px profile flags to compact standings flags", () => {
+  assert.equal(
+    normalizeStandingsFlagSrc("//img.atcoder.jp/assets/flag32/BR.png"),
+    "//img.atcoder.jp/assets/flag/BR.png"
+  );
+  assert.equal(
+    normalizeStandingsFlagSrc("//img.atcoder.jp/assets/flag/JP.png"),
+    "//img.atcoder.jp/assets/flag/JP.png"
+  );
+  assert.equal(normalizeStandingsFlagSrc(null), null);
+});
+
+test("parseUserProfileDocument extracts ratingClass, compact flagSrc, and rating stage icon while ignoring avatar and fav button", () => {
+  const makeImg = (src, className = "") => ({
+    className,
+    getAttribute: (attr) => (attr === "src" ? src : null),
+  });
+
+  const flag32Img = makeImg("//img.atcoder.jp/assets/flag32/BR.png");
+  const stageImg = makeImg("//img.atcoder.jp/assets/user/user-cyan-2.png", "user-rating-stage-l");
+  const favImg = makeImg("//img.atcoder.jp/assets/icon/unfav.png", "fav-btn");
+  const avatarImg = makeImg("//img.atcoder.jp/assets/icon/avatar.png", "avatar");
+  const smallFlagImg = makeImg("//img.atcoder.jp/assets/flag/BR.png");
+
+  const headerScope = {
+    querySelector: (sel) => (sel.includes("/flag32/") ? flag32Img : null),
+    querySelectorAll: () => [flag32Img, stageImg, favImg],
+  };
+
+  const profileScope = {
+    querySelector: (sel) => (sel.includes("/flag/") ? smallFlagImg : null),
+    querySelectorAll: () => [flag32Img, stageImg, favImg, avatarImg, smallFlagImg],
+  };
+
+  const userLink = {
+    textContent: "Friend1",
+    querySelector: () => ({ classList: ["user-cyan"] }),
+    closest: (sel) => (sel.includes(".col-md-3") ? profileScope : headerScope),
+  };
+
+  const fakeDoc = {
+    getElementById: () => ({
+      querySelectorAll: (sel) => (sel.includes("a.username") ? [userLink] : []),
+      querySelector: () => null,
+    }),
+  };
+
+  assert.deepEqual(parseUserProfileDocument(fakeDoc, "Friend1"), {
+    ratingClass: "user-cyan",
+    flagSrc: "//img.atcoder.jp/assets/flag/BR.png",
+    iconSrc: "//img.atcoder.jp/assets/user/user-cyan-2.png",
+  });
+
+  // Fallback when only flag32 exists in h3 (no dl-table flag) and crown icon is used
+  const crownImg = makeImg("//img.atcoder.jp/assets/icon/crown_gold.png");
+  headerScope.querySelectorAll = () => [flag32Img, crownImg, favImg];
+  profileScope.querySelector = () => null;
+
+  assert.deepEqual(parseUserProfileDocument(fakeDoc, "Friend1"), {
+    ratingClass: "user-cyan",
+    flagSrc: "//img.atcoder.jp/assets/flag/BR.png",
+    iconSrc: "//img.atcoder.jp/assets/icon/crown_gold.png",
+  });
 });

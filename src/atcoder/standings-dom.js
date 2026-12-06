@@ -1,4 +1,4 @@
-import { extractTaskScreenName } from "./parsers.js";
+import { extractTaskScreenName, normalizeStandingsFlagSrc } from "./parsers.js";
 
 export function getStandingsTable(doc = document) {
   const tbody =
@@ -132,21 +132,6 @@ export function collectFavoriteUserGroups(tbody) {
   return { participants, nonParticipants };
 }
 
-function extractPrefixNodes(userCell, userLink) {
-  if (!userCell) return [];
-  const nodes = [];
-  for (const child of userCell.childNodes) {
-    if (child === userLink || (child.nodeType === Node.ELEMENT_NODE && child.contains(userLink))) {
-      break;
-    }
-    if (child.nodeType === Node.ELEMENT_NODE) {
-      if (child.matches('button, input, a, [class*="fav"]')) continue;
-      nodes.push(child.cloneNode(true));
-    }
-  }
-  return nodes;
-}
-
 function captureDashTemplate(cell) {
   if (!cell || (cell.textContent || "").trim() !== "-") return null;
   const firstEl = cell.firstElementChild;
@@ -196,10 +181,9 @@ export function createNativeStyleHarvester() {
       ratingClass: pickPreferredRatingClass(patch.ratingClass, prev.ratingClass),
       flagSrc: patch.flagSrc || prev.flagSrc || null,
       iconSrc: patch.iconSrc || prev.iconSrc || null,
-      prefixNodes:
-        patch.prefixNodes && patch.prefixNodes.length > 0
-          ? patch.prefixNodes
-          : prev.prefixNodes || [],
+      harvestedFromParticipant: Boolean(
+        patch.harvestedFromParticipant || prev.harvestedFromParticipant
+      ),
     });
   }
 
@@ -259,16 +243,20 @@ export function createNativeStyleHarvester() {
       // treat that as unknown so hydrated profile colors are never masked or overwritten.
       const ratingClass =
         nonParticipant && rawRatingClass === "user-unrated" ? null : rawRatingClass;
-      const flagImg = row.querySelector('img[src*="/flag/"]');
-      const flagSrc = flagImg ? flagImg.getAttribute("src") : null;
-      const userCell = userLink.closest("td");
-      const prefixNodes = extractPrefixNodes(userCell, userLink);
+      const userCell = userLink.closest("td") || row;
+      const flagImg = userCell.querySelector('img[src*="/flag/"], img[src*="/flag32/"]');
+      const flagSrc = normalizeStandingsFlagSrc(flagImg ? flagImg.getAttribute("src") : null);
+      const iconImg = userCell.querySelector(
+        'img[class*="user-rating-stage"], img[src*="/assets/user/"], img[src*="crown"]'
+      );
+      const iconSrc = iconImg ? iconImg.getAttribute("src") : null;
 
       mergeUserMeta(username, {
         displayName: username,
         ratingClass,
         flagSrc,
-        prefixNodes,
+        iconSrc,
+        harvestedFromParticipant: !nonParticipant && !summary,
       });
     }
   }

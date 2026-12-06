@@ -121,6 +121,15 @@ export function parseSubmissionsDocument(doc) {
 }
 
 /**
+ * Normalize AtCoder's 32px profile header flag asset (`/assets/flag32/BR.png`)
+ * to the compact standings-table flag asset (`/assets/flag/BR.png`).
+ */
+export function normalizeStandingsFlagSrc(src) {
+  if (typeof src !== "string" || !src) return null;
+  return src.replace("/assets/flag32/", "/assets/flag/");
+}
+
+/**
  * Parse an AtCoder user profile page (`/users/<username>`) to extract rating color,
  * country flag, and rating icon (chevron/crown) for non-participants who upsolved.
  */
@@ -158,16 +167,37 @@ export function parseUserProfileDocument(doc, username) {
     }
   }
 
-  const headerScope = userLink?.closest?.("h3, h2, .col-md-3") || container;
-  const flagImg = headerScope.querySelector('img[src*="/flag/"]');
-  const flagSrc = flagImg ? flagImg.getAttribute("src") : null;
+  const headerScope = userLink?.closest?.("h3, h2") || container;
+  const profileScope = userLink?.closest?.(".col-md-3") || container;
+
+  // Prefer the compact standings-size flag in `.dl-table` (`/assets/flag/XX.png`),
+  // falling back to the 32px header flag (`/assets/flag32/XX.png`) normalized to `/assets/flag/`.
+  const smallFlagImg = profileScope.querySelector('img[src*="/flag/"]');
+  const headerFlagImg = headerScope.querySelector('img[src*="/flag32/"], img[src*="/flag/"]');
+  const rawFlagSrc =
+    smallFlagImg?.getAttribute("src") || headerFlagImg?.getAttribute("src") || null;
+  const flagSrc = normalizeStandingsFlagSrc(rawFlagSrc);
 
   let iconSrc = null;
   const imgs = headerScope.querySelectorAll("img[src]");
   for (const img of imgs) {
     const src = img.getAttribute("src") || "";
-    if (src.includes("/flag/") || img.className?.includes("fav")) continue;
-    if (src.includes("/icon/") || src.includes("crown") || src.includes("rank")) {
+    const cls = typeof img.className === "string" ? img.className : "";
+    if (
+      src.includes("/flag/") ||
+      src.includes("/flag32/") ||
+      cls.includes("fav") ||
+      src.includes("fav") ||
+      cls.includes("avatar") ||
+      src.includes("avatar")
+    ) {
+      continue;
+    }
+    if (
+      cls.includes("user-rating-stage") ||
+      src.includes("/assets/user/") ||
+      src.includes("crown")
+    ) {
       iconSrc = src;
       break;
     }

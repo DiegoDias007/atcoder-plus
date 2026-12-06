@@ -116,7 +116,7 @@ export function createUpsolveStandingsFeature({
     for (const row of rows) {
       const key = row.username.toLowerCase();
       const meta = harvester.getUserMeta(row.username);
-      const hasNativeDecorations = Boolean(meta?.prefixNodes?.length > 0 && meta?.ratingClass);
+      const hasNativeDecorations = Boolean(meta?.harvestedFromParticipant);
       const hasProfileDecorations = Boolean(meta?.ratingClass && (meta?.flagSrc || meta?.iconSrc));
       if (hasNativeDecorations || hasProfileDecorations) continue;
 

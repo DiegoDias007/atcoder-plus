@@ -255,7 +255,7 @@ export function createAtCoderClient({
   }
 
   function getProfileCacheKey(username) {
-    return `au_user_profile_v1_${username.toLowerCase()}`;
+    return `au_user_profile_v2_${username.toLowerCase()}`;
   }
 
   function readLastFavOnly() {
