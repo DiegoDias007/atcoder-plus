@@ -15,6 +15,51 @@ import {
 } from "./row-renderer.js";
 
 /**
+ * Fire a speculative Wave-1 (`page=1`) prefetch at `document_start`, before the
+ * standings HTML finishes parsing, using synchronously available `localStorage` state.
+ * The main standings loader reuses these in-flight promises seamlessly once `endTimeMs` arrives.
+ */
+export function startDocumentStartPrefetch({
+  contestId,
+  isVirtualStandings,
+  client,
+  isPageReload = false,
+}) {
+  if (isVirtualStandings || !contestId || !client?.prefetchContestWave1) return [];
+
+  const storedFavOnly = client.readStoredAtCoderFavOnly?.();
+  const favOnlyExpected =
+    typeof storedFavOnly === "boolean" ? storedFavOnly : client.readLastFavOnly?.() === true;
+  if (!favOnlyExpected) return [];
+
+  const favorites = client.readStoredFavorites?.() || [];
+  const lastUser = client.readLastUser?.() || null;
+  const targetUsers = buildTargetUsers(favorites, lastUser);
+  if (targetUsers.length === 0) return [];
+
+  const { entries } = client.readContestUserUpsolvesCache(contestId, targetUsers, {
+    forceStale: isPageReload,
+  });
+  const uncachedOrStale = targetUsers.filter((u) => !entries.get(u.toLowerCase())?.isFresh);
+  if (uncachedOrStale.length === 0) return [];
+
+  const cachedActiveUsers = new Set();
+  for (const [key, entry] of entries.entries()) {
+    if (entry.submissions.length > 0) {
+      cachedActiveUsers.add(key);
+    }
+  }
+
+  const prioritized = prioritizeTargetUsers(uncachedOrStale, {
+    currentUser: lastUser,
+    cachedActiveUsers,
+    activityStats: client.readUpsolveActivity?.(),
+  });
+
+  return client.prefetchContestWave1(contestId, prioritized);
+}
+
+/**
  * Orchestrates the continuous upsolved friends rows on finished AtCoder standings pages.
  * Fetches at most once per page load (static across alt-tab / Vue updates; reloads fetch fresh).
  */
@@ -164,6 +209,9 @@ export function createUpsolveStandingsFeature({
     }
 
     const ctx = pageContext.get();
+    if (ctx.userScreenName) {
+      client.writeLastUser?.(ctx.userScreenName);
+    }
     let favOnly = false;
     if (tbody) {
       hasHarvestedTable = true;

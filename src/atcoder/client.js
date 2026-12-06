@@ -90,6 +90,7 @@ const UPSOLVE_CONTEST_CACHE_PREFIX = "au_upsolve_contest_v1_";
 const UPSOLVE_CACHE_INDEX_KEY = "au_upsolve_index_v1";
 const UPSOLVE_ACTIVITY_KEY = "au_upsolve_activity_v1";
 const LAST_FAV_ONLY_KEY = "au_last_fav_only_v1";
+const LAST_USER_KEY = "au_last_user_v1";
 const MAX_TRACKED_ACTIVITY_USERS = 300;
 const MAX_ACTIVITY_CONTESTS_PER_USER = 10;
 
@@ -234,6 +235,7 @@ export function createAtCoderClient({
 } = {}) {
   const profileInFlight = new Map();
   const contestCacheMemory = new Map();
+  const prefetchedPage1 = new Map();
   let activityMemory = null;
   const limiter = createAdaptiveLimiter({
     maxConcurrency,
@@ -274,6 +276,55 @@ export function createAtCoderClient({
       localStorageImpl.setItem(LAST_FAV_ONLY_KEY, value ? "true" : "false");
     } catch (_) {
       // Ignore storage quota errors
+    }
+  }
+
+  function readLastUser() {
+    if (!localStorageImpl) return null;
+    try {
+      const raw = localStorageImpl.getItem(LAST_USER_KEY);
+      return typeof raw === "string" && raw.trim().length > 0 ? raw.trim() : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function writeLastUser(username) {
+    if (!localStorageImpl || typeof username !== "string" || username.trim().length === 0) return;
+    try {
+      localStorageImpl.setItem(LAST_USER_KEY, username.trim());
+    } catch (_) {
+      // Ignore storage quota errors
+    }
+  }
+
+  function readStoredFavorites() {
+    if (!localStorageImpl) return [];
+    try {
+      const raw = localStorageImpl.getItem("fav");
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.filter((u) => typeof u === "string" && u.trim().length > 0)
+        : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function readStoredAtCoderFavOnly() {
+    if (!localStorageImpl) return null;
+    try {
+      const raw = localStorageImpl.getItem("favOnly");
+      if (raw === "true") return true;
+      if (raw === "false") return false;
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (typeof parsed === "boolean") return parsed;
+      }
+      return null;
+    } catch (_) {
+      return null;
     }
   }
 
@@ -559,6 +610,90 @@ export function createAtCoderClient({
     return resp;
   }
 
+  async function fetchParsedSubmissionsPage(contestId, username, page) {
+    const url = `/contests/${encodeURIComponent(contestId)}/submissions?f.User=${encodeURIComponent(username)}&page=${page}`;
+    const resp = await fetchWithRetry(url);
+    if (!resp.ok) {
+      return {
+        ok: false,
+        status: resp.status,
+        submissions: [],
+        hasNextPage: false,
+        userRatingClass: null,
+      };
+    }
+    if (typeof resp.url === "string" && resp.url.includes("/login")) {
+      return {
+        ok: false,
+        status: 401,
+        submissions: [],
+        hasNextPage: false,
+        userRatingClass: null,
+      };
+    }
+
+    const html = await resp.text();
+    const doc = parseHtml(html);
+    const { submissions, hasNextPage, userRatingClass } = parseSubmissions(doc);
+    return { ok: true, status: resp.status, submissions, hasNextPage, userRatingClass };
+  }
+
+  function getPrefetchKey(contestId, username) {
+    return `${contestId}:${username.toLowerCase()}`;
+  }
+
+  /**
+   * Speculatively prefetch page 1 for the top `waveSize` prioritized users at `document_start`,
+   * before `endTimeMs` or `#standings-tbody` are available. Aborts remaining queued wave requests
+   * immediately if AtCoder returns 401/403/404 (e.g. ongoing contest or restricted submissions).
+   */
+  function prefetchContestWave1(contestId, usernames, { waveSize = maxConcurrency } = {}) {
+    if (!contestId || !Array.isArray(usernames) || usernames.length === 0) return [];
+    const wave = usernames.slice(0, Math.max(0, waveSize));
+    const started = [];
+    let aborted = false;
+
+    for (const username of wave) {
+      const cacheKey = getPrefetchKey(contestId, username);
+      if (prefetchedPage1.has(cacheKey)) continue;
+
+      started.push(username);
+      const promise = (async () => {
+        if (aborted) {
+          return {
+            ok: false,
+            status: 0,
+            submissions: [],
+            hasNextPage: false,
+            userRatingClass: null,
+          };
+        }
+        try {
+          const parsed = await fetchParsedSubmissionsPage(contestId, username, 1);
+          if (
+            !parsed.ok &&
+            (parsed.status === 401 || parsed.status === 403 || parsed.status === 404)
+          ) {
+            aborted = true;
+          }
+          return parsed;
+        } catch (_) {
+          return {
+            ok: false,
+            status: 0,
+            submissions: [],
+            hasNextPage: false,
+            userRatingClass: null,
+          };
+        }
+      })();
+
+      prefetchedPage1.set(cacheKey, promise);
+    }
+
+    return started;
+  }
+
   async function fetchUserOutOfContestSubmissions(
     contestId,
     username,
@@ -571,9 +706,24 @@ export function createAtCoderClient({
     let reachedWatermark = false;
 
     for (let page = 1; page <= maxPagesPerUser; page++) {
-      const url = `/contests/${encodeURIComponent(contestId)}/submissions?f.User=${encodeURIComponent(username)}&page=${page}`;
-      const resp = await fetchWithRetry(url);
-      if (!resp.ok) {
+      let pageResult = null;
+      if (page === 1) {
+        const cacheKey = getPrefetchKey(contestId, username);
+        if (prefetchedPage1.has(cacheKey)) {
+          const prefetchedPromise = prefetchedPage1.get(cacheKey);
+          prefetchedPage1.delete(cacheKey);
+          const prefetched = await prefetchedPromise;
+          if (prefetched && prefetched.status !== 0) {
+            pageResult = prefetched;
+          }
+        }
+      }
+
+      if (!pageResult) {
+        pageResult = await fetchParsedSubmissionsPage(contestId, username, page);
+      }
+
+      if (!pageResult.ok) {
         if (page === 1) {
           return {
             ok: false,
@@ -586,9 +736,7 @@ export function createAtCoderClient({
         break;
       }
 
-      const html = await resp.text();
-      const doc = parseHtml(html);
-      const { submissions, hasNextPage, userRatingClass } = parseSubmissions(doc);
+      const { submissions, hasNextPage, userRatingClass } = pageResult;
       if (userRatingClass && !discoveredRatingClass) {
         discoveredRatingClass = userRatingClass;
       }
@@ -773,8 +921,13 @@ export function createAtCoderClient({
     recordUpsolveActivity,
     readLastFavOnly,
     writeLastFavOnly,
+    readLastUser,
+    writeLastUser,
+    readStoredFavorites,
+    readStoredAtCoderFavOnly,
     readTasksStatusCache,
     writeTasksStatusCache,
+    prefetchContestWave1,
     fetchContestOutOfContestSubmissions,
     fetchMyContestSubmissions,
     readCachedUserProfile,

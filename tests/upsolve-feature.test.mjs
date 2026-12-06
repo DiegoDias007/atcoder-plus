@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createAtCoderClient } from "../src/atcoder/client.js";
-import { createUpsolveStandingsFeature } from "../src/features/upsolve-standings/index.js";
+import {
+  createUpsolveStandingsFeature,
+  startDocumentStartPrefetch,
+} from "../src/features/upsolve-standings/index.js";
 
 function createMemoryStorage() {
   const store = new Map();
@@ -219,4 +222,145 @@ test("upsolve feature paints cached rows immediately on reload (SWR) and revalid
     updated.entries.get("friend2").submissions.map((s) => s.submissionId),
     [501, 500]
   );
+});
+
+test("startDocumentStartPrefetch reuses in-flight Wave-1 page-1 promises without duplicate requests", async () => {
+  const local = createMemoryStorage();
+  local.setItem("fav", JSON.stringify(["quiet_friend", "active_friend"]));
+  local.setItem("favOnly", "true");
+  const endTimeMs = Date.now() - 60_000;
+  const fetchedUrls = [];
+
+  const client = createAtCoderClient({
+    localStorageImpl: local,
+    maxConcurrency: 2,
+    fetchImpl: async (url) => {
+      fetchedUrls.push(url);
+      return { ok: true, status: 200, text: async () => url };
+    },
+    parseHtml: (html) => html,
+    parseSubmissions: (url) => {
+      if (url.includes("f.User=active_friend") && url.includes("page=1")) {
+        return {
+          submissions: [
+            {
+              submissionId: 701,
+              timestampMs: endTimeMs + 20_000,
+              taskScreenName: "abc400_d",
+              score: 400,
+              status: "AC",
+              submissionUrl: "/contests/abc400/submissions/701",
+            },
+          ],
+          hasNextPage: true,
+          userRatingClass: "user-blue",
+        };
+      }
+      if (url.includes("f.User=active_friend") && url.includes("page=2")) {
+        return {
+          submissions: [
+            {
+              submissionId: 700,
+              timestampMs: endTimeMs + 10_000,
+              taskScreenName: "abc400_c",
+              score: 300,
+              status: "AC",
+              submissionUrl: "/contests/abc400/submissions/700",
+            },
+          ],
+          hasNextPage: false,
+          userRatingClass: "user-blue",
+        };
+      }
+      return { submissions: [], hasNextPage: false, userRatingClass: null };
+    },
+  });
+
+  client.writeLastUser("DiegoDias007");
+  client.recordUpsolveActivity("active_friend", "abc399", true);
+
+  // Wave size = maxConcurrency (2): should prioritize DiegoDias007 + active_friend at document_start
+  const prefetched = startDocumentStartPrefetch({
+    contestId: "abc400",
+    isVirtualStandings: false,
+    client,
+    isPageReload: false,
+  });
+  assert.deepEqual(prefetched, ["DiegoDias007", "active_friend"]);
+
+  // Now simulate document_end mounting and running maybeStartLoad with the SAME client
+  const pageContext = {
+    isReady: () => true,
+    isPageReload: () => false,
+    get: () => ({
+      contestScreenName: "abc400",
+      userScreenName: "DiegoDias007",
+      endTimeMs,
+      favorites: ["quiet_friend", "active_friend"],
+      vueFavOnly: true,
+      storedFavOnly: true,
+    }),
+  };
+
+  const feature = createUpsolveStandingsFeature({
+    contestId: "abc400",
+    isVirtualStandings: false,
+    pageContext,
+    client,
+    harvester: createFakeHarvester(),
+    scheduleRender: () => {},
+  });
+
+  await feature.maybeStartLoad({ tbody: null, taskScreenNames: [] });
+
+  // DiegoDias007 (page 1), active_friend (page 1 + page 2), quiet_friend (page 1) = exactly 4 requests total (no duplicate page=1!)
+  assert.equal(fetchedUrls.length, 4);
+  assert.equal(
+    fetchedUrls.filter((u) => u.includes("f.User=active_friend") && u.includes("page=1")).length,
+    1
+  );
+  assert.equal(
+    fetchedUrls.filter((u) => u.includes("f.User=active_friend") && u.includes("page=2")).length,
+    1
+  );
+
+  const cachedActive = client.readContestUserUpsolvesCache("abc400", ["active_friend"]);
+  assert.deepEqual(
+    cachedActive.entries.get("active_friend").submissions.map((s) => s.submissionId),
+    [701, 700]
+  );
+});
+
+test("startDocumentStartPrefetch skips when favOnly is false or on virtual standings", () => {
+  const local = createMemoryStorage();
+  local.setItem("fav", JSON.stringify(["friend2"]));
+  local.setItem("favOnly", "false");
+  let fetchCount = 0;
+
+  const client = createAtCoderClient({
+    localStorageImpl: local,
+    fetchImpl: async () => {
+      fetchCount++;
+      return { ok: true, status: 200, text: async () => "" };
+    },
+  });
+
+  assert.deepEqual(
+    startDocumentStartPrefetch({
+      contestId: "abc400",
+      isVirtualStandings: false,
+      client,
+    }),
+    []
+  );
+  local.setItem("favOnly", "true");
+  assert.deepEqual(
+    startDocumentStartPrefetch({
+      contestId: "abc400",
+      isVirtualStandings: true,
+      client,
+    }),
+    []
+  );
+  assert.equal(fetchCount, 0);
 });

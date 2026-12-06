@@ -1,7 +1,7 @@
 const BRIDGE_SOURCE = "atcoder-upsolve-bridge";
 const CONTENT_SOURCE = "atcoder-upsolve-content";
 
-function detectPageReload() {
+export function detectPageReload() {
   try {
     const navEntries = performance.getEntriesByType?.("navigation");
     if (navEntries && navEntries.length > 0) {

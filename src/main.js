@@ -4,10 +4,13 @@ import {
   createStandingsObserver,
   getStandingsTable,
 } from "./atcoder/standings-dom.js";
-import { createPageContext } from "./bridge/page-context.js";
+import { createPageContext, detectPageReload } from "./bridge/page-context.js";
 import { syncSolvedColumn } from "./features/solved-column/index.js";
 import { mountTasksStatusFeature } from "./features/tasks-status/index.js";
-import { createUpsolveStandingsFeature } from "./features/upsolve-standings/index.js";
+import {
+  createUpsolveStandingsFeature,
+  startDocumentStartPrefetch,
+} from "./features/upsolve-standings/index.js";
 
 function matchStandingsRoute(pathname) {
   const match = pathname.match(/^\/contests\/([^/]+)\/standings(\/([^/?#]+))?/);
@@ -26,9 +29,16 @@ function matchTasksRoute(pathname) {
   };
 }
 
-function mountStandingsFeatures({ contestId, isVirtualStandings }) {
+function onDomReady(fn) {
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", fn, { once: true });
+  } else {
+    fn();
+  }
+}
+
+function mountStandingsFeatures({ contestId, isVirtualStandings, client }) {
   const pageContext = createPageContext(contestId);
-  const client = createAtCoderClient();
   const harvester = createNativeStyleHarvester();
   let taskScreenNames = [];
 
@@ -81,14 +91,23 @@ function mountStandingsFeatures({ contestId, isVirtualStandings }) {
 function boot() {
   const standingsRoute = matchStandingsRoute(window.location.pathname);
   if (standingsRoute) {
-    mountStandingsFeatures(standingsRoute);
+    const client = createAtCoderClient();
+    startDocumentStartPrefetch({
+      contestId: standingsRoute.contestId,
+      isVirtualStandings: standingsRoute.isVirtualStandings,
+      client,
+      isPageReload: detectPageReload(),
+    });
+    onDomReady(() => mountStandingsFeatures({ ...standingsRoute, client }));
     return;
   }
 
   const tasksRoute = matchTasksRoute(window.location.pathname);
   if (tasksRoute) {
-    const client = createAtCoderClient();
-    mountTasksStatusFeature({ contestId: tasksRoute.contestId, client });
+    onDomReady(() => {
+      const client = createAtCoderClient();
+      mountTasksStatusFeature({ contestId: tasksRoute.contestId, client });
+    });
   }
 }
 
