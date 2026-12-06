@@ -4,7 +4,7 @@ A Chrome extension (Manifest V3) adding quality-of-life enhancements to AtCoder:
 
 1. **Solved count column**: Adds a `Solved` column directly next to `Score` across AtCoder standings tables (including main standings and virtual standings).
 2. **Continuous upsolved rows**: When **Favorites Only** is enabled on a finished contest's standings page, displays Codeforces-style out-of-contest rows seamlessly right below official participants and above non-participating `-` rows. Every favorited friend (and your own account) with submissions after the contest ended appears with a `*` prefix, their rating color, flag, and rating icon, upsolved score, solved count, direct links to each task's latest AC submission, and a hover magnifying glass link to all contest submissions for that user.
-3. **Tasks page status highlighting**: Highlights solved problems in soft green and attempted-but-unsolved problems in soft red on any contest's **Tasks** page (`/contests/<id>/tasks`).
+3. **Tasks page status indicators**: Displays a left-edge colored accent bar on each solved/attempted problem's letter cell alongside a right-aligned AtCoder-native verdict badge (`AC`, `WA`, `CE`, `TLE`, etc.) inside `Task Name` with instant hover tooltips on any contest's **Tasks** page (`/contests/<id>/tasks`).
 4. **Profile activity heatmap**: Adds a Codeforces-style daily solved-problems calendar heatmap to user profiles (`/users/<handle>`) with a year selector (`Choose year`), hover tooltips, intensity legend, and summary stats (`solved for all time`, `solved for the last year` / selected year, and `solved for the last month`).
 
 ## Build and Install (Chrome)
@@ -48,7 +48,7 @@ src/
 └── features/
     ├── activity-heatmap/           # User profile activity heatmap (JS + CSS)
     ├── solved-column/              # Solved count column feature (JS + CSS)
-    ├── tasks-status/               # Tasks page solved/attempted row highlights (JS + CSS)
+    ├── tasks-status/               # Tasks page accent bar + verdict badges with hover tooltips (JS + CSS)
     └── upsolve-standings/          # Continuous upsolved rows feature (JS + CSS)
 ```
 
