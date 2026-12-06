@@ -2,9 +2,12 @@ import { parseSubmissionsDocument, parseUserProfileDocument } from "./parsers.js
 
 const DEFAULT_UPSOLVE_CACHE_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_PROFILE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_MAX_CACHED_CONTESTS = 30;
 const DEFAULT_MAX_CONCURRENCY = 6;
 const DEFAULT_MAX_PAGES_PER_USER = 5;
 const DEFAULT_RATE_LIMIT_BACKOFF_MS = 600;
+const UPSOLVE_CONTEST_CACHE_PREFIX = "au_upsolve_contest_v1_";
+const UPSOLVE_CACHE_INDEX_KEY = "au_upsolve_index_v1";
 
 function defaultSleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -15,17 +18,10 @@ function defaultParseHtml(html) {
   return parser.parseFromString(html, "text/html");
 }
 
-function normalizeUsersKey(targetUsers) {
-  return [...targetUsers]
-    .map((u) => u.toLowerCase())
-    .sort()
-    .join(",");
-}
-
 /**
  * Deep AtCoder HTTP + caching client.
  * Handles submission pagination, concurrent worker pooling, HTTP 429 retry,
- * contest upsolve session caching, and 24-hour user profile caching.
+ * persistent per-user contest upsolve caching (LRU), and 24-hour user profile caching.
  */
 export function createAtCoderClient({
   fetchImpl = (...args) => fetch(...args),
@@ -41,11 +37,13 @@ export function createAtCoderClient({
   rateLimitBackoffMs = DEFAULT_RATE_LIMIT_BACKOFF_MS,
   upsolveCacheTtlMs = DEFAULT_UPSOLVE_CACHE_TTL_MS,
   profileCacheTtlMs = DEFAULT_PROFILE_CACHE_TTL_MS,
+  maxCachedContests = DEFAULT_MAX_CACHED_CONTESTS,
 } = {}) {
   const profileInFlight = new Map();
+  const contestCacheMemory = new Map();
 
   function getContestCacheKey(contestId) {
-    return `au_upsolve_v3_${contestId}`;
+    return `${UPSOLVE_CONTEST_CACHE_PREFIX}${contestId}`;
   }
 
   function getTasksStatusCacheKey(contestId) {
@@ -81,34 +79,157 @@ export function createAtCoderClient({
     }
   }
 
-  function readContestUpsolvesCache(contestId, targetUsers) {
-    if (!sessionStorageImpl) return null;
+  function readCacheIndex() {
+    if (!localStorageImpl) return [];
     try {
-      const raw = sessionStorageImpl.getItem(getContestCacheKey(contestId));
-      if (!raw) return null;
+      const raw = localStorageImpl.getItem(UPSOLVE_CACHE_INDEX_KEY);
+      if (!raw) return [];
       const parsed = JSON.parse(raw);
-      if (!parsed || nowImpl() - parsed.savedAt > upsolveCacheTtlMs) return null;
-      if (parsed.usersKey !== normalizeUsersKey(targetUsers)) return null;
-      return parsed.rows;
+      return Array.isArray(parsed) ? parsed.filter((id) => typeof id === "string") : [];
     } catch (_) {
-      return null;
+      return [];
     }
   }
 
-  function writeContestUpsolvesCache(contestId, targetUsers, rows) {
-    if (!sessionStorageImpl) return;
+  function writeCacheIndex(index) {
+    if (!localStorageImpl) return;
     try {
-      sessionStorageImpl.setItem(
-        getContestCacheKey(contestId),
-        JSON.stringify({
-          savedAt: nowImpl(),
-          usersKey: normalizeUsersKey(targetUsers),
-          rows,
-        })
-      );
+      localStorageImpl.setItem(UPSOLVE_CACHE_INDEX_KEY, JSON.stringify(index));
     } catch (_) {
       // Ignore storage quota errors
     }
+  }
+
+  function evictOldestCachedContest(excludeContestId) {
+    if (!localStorageImpl) return false;
+    const index = readCacheIndex();
+    const targetIdx = index.findIndex((id) => id !== excludeContestId);
+    if (targetIdx === -1) return false;
+    const [evictedId] = index.splice(targetIdx, 1);
+    contestCacheMemory.delete(evictedId);
+    try {
+      localStorageImpl.removeItem?.(getContestCacheKey(evictedId));
+    } catch (_) {
+      // Ignore storage errors
+    }
+    writeCacheIndex(index);
+    return true;
+  }
+
+  function touchContestInLru(contestId) {
+    if (!localStorageImpl) return;
+    const index = readCacheIndex().filter((id) => id !== contestId);
+    index.push(contestId);
+    while (index.length > maxCachedContests) {
+      const evictedId = index.shift();
+      contestCacheMemory.delete(evictedId);
+      try {
+        localStorageImpl.removeItem?.(getContestCacheKey(evictedId));
+      } catch (_) {
+        // Ignore storage errors
+      }
+    }
+    writeCacheIndex(index);
+  }
+
+  function loadContestCacheStore(contestId) {
+    if (contestCacheMemory.has(contestId)) {
+      return contestCacheMemory.get(contestId);
+    }
+    const emptyStore = { users: {} };
+    if (!localStorageImpl) {
+      contestCacheMemory.set(contestId, emptyStore);
+      return emptyStore;
+    }
+    try {
+      const raw = localStorageImpl.getItem(getContestCacheKey(contestId));
+      if (!raw) {
+        contestCacheMemory.set(contestId, emptyStore);
+        return emptyStore;
+      }
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed.users !== "object" || parsed.users === null) {
+        contestCacheMemory.set(contestId, emptyStore);
+        return emptyStore;
+      }
+      contestCacheMemory.set(contestId, parsed);
+      return parsed;
+    } catch (_) {
+      contestCacheMemory.set(contestId, emptyStore);
+      return emptyStore;
+    }
+  }
+
+  function persistContestCacheStore(contestId, store) {
+    if (!localStorageImpl) return;
+    const key = getContestCacheKey(contestId);
+    const payload = JSON.stringify(store);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        localStorageImpl.setItem(key, payload);
+        touchContestInLru(contestId);
+        return;
+      } catch (_) {
+        if (!evictOldestCachedContest(contestId)) {
+          return;
+        }
+      }
+    }
+  }
+
+  /**
+   * Read per-user cached upsolve entries for a contest.
+   * Returns cached entries classified into fresh, stale, and missing users so
+   * callers can paint stale data immediately (SWR) and revalidate only stale/missing users.
+   */
+  function readContestUserUpsolvesCache(contestId, targetUsers, { forceStale = false } = {}) {
+    const store = loadContestCacheStore(contestId);
+    const now = nowImpl();
+    const entries = new Map();
+    const freshUsers = [];
+    const staleUsers = [];
+    const missingUsers = [];
+
+    for (const username of targetUsers) {
+      const key = username.toLowerCase();
+      const raw = store.users[key];
+      if (!raw || !Array.isArray(raw.submissions)) {
+        missingUsers.push(username);
+        continue;
+      }
+      const isFresh =
+        !forceStale && typeof raw.savedAt === "number" && now - raw.savedAt <= upsolveCacheTtlMs;
+      entries.set(key, {
+        username: raw.username || username,
+        savedAt: raw.savedAt,
+        userRatingClass: raw.userRatingClass || null,
+        submissions: raw.submissions,
+        isFresh,
+      });
+      if (isFresh) {
+        freshUsers.push(username);
+      } else {
+        staleUsers.push(username);
+      }
+    }
+
+    return { entries, freshUsers, staleUsers, missingUsers };
+  }
+
+  /**
+   * Persist a single user's out-of-contest submissions for a contest into the
+   * bounded LRU localStorage cache.
+   */
+  function writeContestUserUpsolveCache(contestId, username, { submissions, userRatingClass }) {
+    const store = loadContestCacheStore(contestId);
+    const key = username.toLowerCase();
+    store.users[key] = {
+      username,
+      savedAt: nowImpl(),
+      userRatingClass: userRatingClass || null,
+      submissions: Array.isArray(submissions) ? submissions : [],
+    };
+    persistContestCacheStore(contestId, store);
   }
 
   function readCachedUserProfile(username) {
@@ -152,7 +273,12 @@ export function createAtCoderClient({
     for (let page = 1; page <= maxPagesPerUser; page++) {
       const url = `/contests/${encodeURIComponent(contestId)}/submissions?f.User=${encodeURIComponent(username)}&page=${page}`;
       const resp = await fetchWithRetry(url);
-      if (!resp.ok) break;
+      if (!resp.ok) {
+        if (page === 1) {
+          return { ok: false, submissions: [], userRatingClass: null };
+        }
+        break;
+      }
 
       const html = await resp.text();
       const doc = parseHtml(html);
@@ -176,12 +302,12 @@ export function createAtCoderClient({
       }
     }
 
-    return { submissions: collected, userRatingClass: discoveredRatingClass };
+    return { ok: true, submissions: collected, userRatingClass: discoveredRatingClass };
   }
 
   /**
    * Fetch out-of-contest submissions for all targetUsers using a concurrent worker pool.
-   * Calls `onUserFetched(username, { submissions, userRatingClass })` as each user completes.
+   * Calls `onUserFetched(username, { ok, submissions, userRatingClass })` as each user completes.
    */
   async function fetchContestOutOfContestSubmissions(
     contestId,
@@ -196,7 +322,7 @@ export function createAtCoderClient({
         const username = targetUsers[nextIndex++];
         try {
           const result = await fetchUserOutOfContestSubmissions(contestId, username, endTimeMs);
-          if (onUserFetched) {
+          if (onUserFetched && result.ok) {
             onUserFetched(username, result);
           }
         } catch (_) {
@@ -274,8 +400,8 @@ export function createAtCoderClient({
   }
 
   return {
-    readContestUpsolvesCache,
-    writeContestUpsolvesCache,
+    readContestUserUpsolvesCache,
+    writeContestUserUpsolveCache,
     readTasksStatusCache,
     writeTasksStatusCache,
     fetchContestOutOfContestSubmissions,

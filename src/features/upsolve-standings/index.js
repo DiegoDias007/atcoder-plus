@@ -25,9 +25,27 @@ export function createUpsolveStandingsFeature({
   let hasFetchedThisPage = false;
   let bypassCacheOnce = pageContext.isPageReload();
   const profileRequested = new Set();
+  const userSubmissionsByKey = new Map();
 
   function getContestEndTimeMs() {
     return pageContext.get().endTimeMs || parseContestEndTimeFromDom(document);
+  }
+
+  function rebuildUpsolveRows(endTimeMs, taskScreenNames) {
+    const allowedTasks = taskScreenNames.length > 0 ? new Set(taskScreenNames) : null;
+    const aggregated = [];
+    for (const entry of userSubmissionsByKey.values()) {
+      const item = aggregateUserUpsolves(
+        entry.username,
+        entry.submissions,
+        endTimeMs,
+        allowedTasks
+      );
+      if (item?.hasAnyActivity) {
+        aggregated.push(item);
+      }
+    }
+    upsolveRows = sortUpsolveRows(aggregated);
   }
 
   function hydrateMissingProfiles(rows) {
@@ -116,38 +134,74 @@ export function createUpsolveStandingsFeature({
     const shouldBypassCache = bypassCacheOnce;
     bypassCacheOnce = false;
 
-    if (!shouldBypassCache) {
-      const cached = client.readContestUpsolvesCache(contestId, targetUsers);
-      if (cached) {
-        upsolveRows = cached;
-        scheduleRender();
-        hydrateMissingProfiles(upsolveRows);
-        return;
+    const { entries } = client.readContestUserUpsolvesCache(contestId, targetUsers, {
+      forceStale: shouldBypassCache,
+    });
+
+    for (const [key, entry] of entries.entries()) {
+      userSubmissionsByKey.set(key, {
+        username: entry.username,
+        submissions: entry.submissions,
+        userRatingClass: entry.userRatingClass,
+      });
+      if (entry.userRatingClass) {
+        harvester.mergeUserMeta(entry.username, { ratingClass: entry.userRatingClass });
       }
     }
 
+    if (entries.size > 0) {
+      rebuildUpsolveRows(endTimeMs, taskScreenNames);
+      if (upsolveRows.length > 0) {
+        hydrateMissingProfiles(upsolveRows);
+        scheduleRender();
+      }
+    }
+
+    const usersToFetch = targetUsers.filter((u) => !entries.get(u.toLowerCase())?.isFresh);
+    if (usersToFetch.length === 0) {
+      return;
+    }
+
     loading = true;
-    const allowedTasks = taskScreenNames.length > 0 ? new Set(taskScreenNames) : null;
-    const aggregated = [];
+    const activeBeforeFetch = new Set(upsolveRows.map((r) => r.username.toLowerCase()));
 
     try {
-      await client.fetchContestOutOfContestSubmissions(contestId, targetUsers, endTimeMs, {
+      await client.fetchContestOutOfContestSubmissions(contestId, usersToFetch, endTimeMs, {
         onUserFetched(username, { submissions, userRatingClass }) {
-          if (userRatingClass) {
-            harvester.mergeUserMeta(username, { ratingClass: userRatingClass });
+          const key = username.toLowerCase();
+          const effectiveRatingClass =
+            userRatingClass || userSubmissionsByKey.get(key)?.userRatingClass || null;
+          userSubmissionsByKey.set(key, {
+            username,
+            submissions,
+            userRatingClass: effectiveRatingClass,
+          });
+          client.writeContestUserUpsolveCache(contestId, username, {
+            submissions,
+            userRatingClass: effectiveRatingClass,
+          });
+
+          if (effectiveRatingClass) {
+            harvester.mergeUserMeta(username, { ratingClass: effectiveRatingClass });
           }
+
+          const allowedTasks = taskScreenNames.length > 0 ? new Set(taskScreenNames) : null;
           const item = aggregateUserUpsolves(username, submissions, endTimeMs, allowedTasks);
-          if (item?.hasAnyActivity) {
-            aggregated.push(item);
-            upsolveRows = sortUpsolveRows(aggregated);
-            hydrateMissingProfiles([item]);
+          const isActive = Boolean(item?.hasAnyActivity);
+          if (isActive || activeBeforeFetch.has(key)) {
+            rebuildUpsolveRows(endTimeMs, taskScreenNames);
+            if (isActive) {
+              activeBeforeFetch.add(key);
+              hydrateMissingProfiles([item]);
+            } else {
+              activeBeforeFetch.delete(key);
+            }
             scheduleRender();
           }
         },
       });
 
-      upsolveRows = sortUpsolveRows(aggregated);
-      client.writeContestUpsolvesCache(contestId, targetUsers, upsolveRows);
+      rebuildUpsolveRows(endTimeMs, taskScreenNames);
     } finally {
       loading = false;
       scheduleRender();

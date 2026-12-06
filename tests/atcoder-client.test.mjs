@@ -7,29 +7,59 @@ function createMemoryStorage() {
   return {
     getItem: (key) => (store.has(key) ? store.get(key) : null),
     setItem: (key, value) => store.set(key, String(value)),
+    removeItem: (key) => store.delete(key),
+    hasKey: (key) => store.has(key),
   };
 }
 
-test("AtCoder client caches contest upsolves respecting TTL and normalized user keys", () => {
-  const session = createMemoryStorage();
+test("AtCoder client caches contest upsolves per user in localStorage with TTL, SWR forceStale, and LRU eviction", () => {
+  const local = createMemoryStorage();
   let now = 1_000_000;
 
   const client = createAtCoderClient({
-    sessionStorageImpl: session,
+    localStorageImpl: local,
     nowImpl: () => now,
     upsolveCacheTtlMs: 60_000,
+    maxCachedContests: 2,
   });
 
-  const rows = [{ username: "friend2", totalScore: 300 }];
-  client.writeContestUpsolvesCache("abc400", ["friend2", "DiegoDias007"], rows);
+  const subs = [{ timestampMs: 2_000, taskScreenName: "abc400_c", score: 300, status: "AC" }];
+  client.writeContestUserUpsolveCache("abc400", "friend2", {
+    submissions: subs,
+    userRatingClass: "user-cyan",
+  });
+  client.writeContestUserUpsolveCache("abc400", "DiegoDias007", {
+    submissions: [],
+    userRatingClass: null,
+  });
 
-  // Order and casing should not matter
-  assert.deepEqual(client.readContestUpsolvesCache("abc400", ["diegodias007", "FRIEND2"]), rows);
-  // Different user set misses cache
-  assert.equal(client.readContestUpsolvesCache("abc400", ["friend2"]), null);
-  // Expired TTL misses cache
+  // Adding a new user ("alice") keeps existing users fresh and only marks "alice" missing
+  const initial = client.readContestUserUpsolvesCache("abc400", ["diegodias007", "FRIEND2", "alice"]);
+  assert.deepEqual(initial.freshUsers, ["diegodias007", "FRIEND2"]);
+  assert.deepEqual(initial.staleUsers, []);
+  assert.deepEqual(initial.missingUsers, ["alice"]);
+  assert.deepEqual(initial.entries.get("friend2").submissions, subs);
+  assert.equal(initial.entries.get("friend2").userRatingClass, "user-cyan");
+
+  // forceStale (e.g. page reload) still returns cached entries for immediate SWR paint
+  const forced = client.readContestUserUpsolvesCache("abc400", ["friend2"], { forceStale: true });
+  assert.deepEqual(forced.freshUsers, []);
+  assert.deepEqual(forced.staleUsers, ["friend2"]);
+  assert.deepEqual(forced.entries.get("friend2").submissions, subs);
+
+  // Expired TTL moves entries from fresh to stale while keeping cached data for SWR
   now += 61_000;
-  assert.equal(client.readContestUpsolvesCache("abc400", ["friend2", "DiegoDias007"]), null);
+  const expired = client.readContestUserUpsolvesCache("abc400", ["friend2"]);
+  assert.deepEqual(expired.freshUsers, []);
+  assert.deepEqual(expired.staleUsers, ["friend2"]);
+  assert.deepEqual(expired.entries.get("friend2").submissions, subs);
+
+  // Bounded LRU evicts oldest contest once maxCachedContests (2) is exceeded
+  client.writeContestUserUpsolveCache("abc401", "friend2", { submissions: [], userRatingClass: null });
+  client.writeContestUserUpsolveCache("abc402", "friend2", { submissions: [], userRatingClass: null });
+  assert.equal(local.hasKey("au_upsolve_contest_v1_abc400"), false);
+  assert.equal(local.hasKey("au_upsolve_contest_v1_abc401"), true);
+  assert.equal(local.hasKey("au_upsolve_contest_v1_abc402"), true);
 });
 
 test("AtCoder client retries HTTP 429 once and stops pagination when contest period is reached", async () => {
