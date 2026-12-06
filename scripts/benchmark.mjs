@@ -8,21 +8,23 @@ import {
   prioritizeTargetUsers,
   sortUpsolveRows,
 } from "../src/features/upsolve-standings/aggregate.js";
+import { startDocumentStartPrefetch } from "../src/features/upsolve-standings/index.js";
 
 /**
  * Deterministic discrete-event simulator + benchmark for AtCoder Plus standings fetching.
- * Exercises the real `createAtCoderClient`, `computeSubmissionWatermark`, `mergeSubmissions`,
- * `prioritizeTargetUsers`, and `aggregateUserUpsolves` implementations against a modeled
- * AtCoder origin (6 concurrent sockets, 140ms/submission page, 110ms/profile page,
- * document_end at 150ms, Vue standings table ready at 900ms).
+ * Exercises the real production modules (`createAtCoderClient`, `startDocumentStartPrefetch`,
+ * `computeSubmissionWatermark`, `mergeSubmissions`, `prioritizeTargetUsers`,
+ * `aggregateUserUpsolves`) against a modeled HTTP/2 AtCoder origin.
  */
 
 const CONFIG = {
-  documentEndMs: 150,
+  documentStartMs: 10,
+  documentEndMs: 200,
+  fastTableReadyMs: 550,
   tableReadyMs: 900,
   subPageLatencyMs: 140,
   profileLatencyMs: 110,
-  originSocketLimit: 6,
+  http2StreamLimit: 100,
   contestEndTimeMs: 1_700_000_000_000,
   contestId: "abc400",
 };
@@ -38,7 +40,7 @@ function createMemoryStorage() {
 
 /**
  * Discrete-event virtual clock so simulated network timings are 100% deterministic
- * and reflect real concurrency/socket contention without wall-clock noise.
+ * without wall-clock noise.
  */
 function createVirtualClock() {
   let now = 0;
@@ -61,8 +63,7 @@ function createVirtualClock() {
       const next = queue.shift();
       now = next.at;
       next.fn();
-      // Yield microtasks so chained promises enqueue before advancing time
-      for (let i = 0; i < 10; i++) {
+      for (let i = 0; i < 12; i++) {
         await Promise.resolve();
       }
     }
@@ -70,24 +71,15 @@ function createVirtualClock() {
 
   return {
     now: () => now,
-    setNow: (t) => {
-      now = t;
-    },
     wait,
     drain,
   };
 }
 
-/**
- * Build a realistic 31-user AtCoder friend list (current user + 30 favorites):
- * - 8 active upsolvers spread across the list (positions 0, 6, 11, 15, 19, 23, 27, 30)
- * - 3 heavy upsolvers (3 pages), 2 medium (2 pages), 3 light (1 page), 23 non-upsolvers (1 page)
- * - 4 upsolvers are non-participants whose profiles are not in the standings DOM
- */
-function buildWorkload() {
+function buildWorkload({ totalFriends = 30, extraHeavy = false } = {}) {
   const endTime = CONFIG.contestEndTimeMs;
   const users = ["DiegoDias007"];
-  for (let i = 1; i <= 30; i++) {
+  for (let i = 1; i <= totalFriends; i++) {
     users.push(`friend_${String(i).padStart(2, "0")}`);
   }
 
@@ -101,6 +93,13 @@ function buildWorkload() {
     ["friend_27", { pages: 3, nonParticipant: true }],
     ["friend_30", { pages: 1, nonParticipant: false }],
   ]);
+
+  if (extraHeavy && totalFriends >= 50) {
+    pageSpecs.set("friend_34", { pages: 3, nonParticipant: true });
+    pageSpecs.set("friend_40", { pages: 2, nonParticipant: false });
+    pageSpecs.set("friend_45", { pages: 2, nonParticipant: true });
+    pageSpecs.set("friend_49", { pages: 1, nonParticipant: false });
+  }
 
   const userPages = new Map();
   let nextSubId = 50_000_000;
@@ -144,25 +143,26 @@ function buildWorkload() {
 }
 
 /**
- * Simulated AtCoder origin with a 6-socket concurrent connection pool.
+ * Simulated AtCoder HTTP/2 origin with optional 429 burst injection.
  */
-function createOriginServer(clock, userPages) {
-  let activeSockets = 0;
+function createOriginServer(clock, userPages, { rateLimitWindowMs = null } = {}) {
+  let activeStreams = 0;
   const waitQueue = [];
   let submissionRequests = 0;
   let profileRequests = 0;
+  let rateLimitResponses = 0;
 
-  async function acquireSocket() {
-    if (activeSockets < CONFIG.originSocketLimit) {
-      activeSockets++;
+  async function acquireStream() {
+    if (activeStreams < CONFIG.http2StreamLimit) {
+      activeStreams++;
       return;
     }
     await new Promise((resolve) => waitQueue.push(resolve));
-    activeSockets++;
+    activeStreams++;
   }
 
-  function releaseSocket() {
-    activeSockets--;
+  function releaseStream() {
+    activeStreams--;
     if (waitQueue.length > 0) {
       const next = waitQueue.shift();
       next();
@@ -170,7 +170,7 @@ function createOriginServer(clock, userPages) {
   }
 
   async function fetchImpl(url) {
-    await acquireSocket();
+    await acquireStream();
     try {
       if (url.startsWith("/users/")) {
         profileRequests++;
@@ -179,10 +179,19 @@ function createOriginServer(clock, userPages) {
       }
 
       submissionRequests++;
+      const reqStart = clock.now();
       await clock.wait(CONFIG.subPageLatencyMs);
+      if (
+        rateLimitWindowMs &&
+        reqStart >= rateLimitWindowMs.start &&
+        reqStart <= rateLimitWindowMs.end
+      ) {
+        rateLimitResponses++;
+        return { ok: false, status: 429, text: async () => "" };
+      }
       return { ok: true, status: 200, text: async () => url };
     } finally {
-      releaseSocket();
+      releaseStream();
     }
   }
 
@@ -210,6 +219,7 @@ function createOriginServer(clock, userPages) {
     getStats: () => ({
       submissionRequests,
       profileRequests,
+      rateLimitResponses,
       totalRequests: submissionRequests + profileRequests,
     }),
   };
@@ -217,10 +227,12 @@ function createOriginServer(clock, userPages) {
 
 /**
  * Simulate one standings visit under a given combination of options:
- * - opt1: persistent per-user localStorage cache + SWR (vs sessionStorage whole-contest cache)
- * - opt2: early start at document_end=150ms (vs waiting for tableReady=900ms)
- * - opt3: incremental delta pagination using per-user watermarks
- * - opt4: prioritize active upsolvers + defer uncached profile fetches until submissions finish
+ * - opt1: persistent per-user localStorage cache + SWR
+ * - opt2: early start at document_end=200ms (vs tableReadyMs)
+ * - opt3: incremental delta pagination
+ * - opt4: prioritize active upsolvers + defer profile hydration
+ * - coldOpt2: HTTP/2 concurrency 10 + AIMD 3-retry 429 backoff (vs concurrency 6 + 1 retry)
+ * - coldOpt3: document_start=10ms Wave-1 prefetch
  */
 async function simulateVisit({
   flags,
@@ -228,14 +240,14 @@ async function simulateVisit({
   users,
   localStorage,
   sessionStorage,
+  tableReadyMs = CONFIG.tableReadyMs,
   isReload = false,
-  isExpired = false,
   newSubmissionUsers = [],
   knownActivity = false,
+  rateLimitWindowMs = null,
 }) {
-  const { opt1, opt2, opt3, opt4 } = flags;
+  const { opt1, opt2, opt3, opt4, coldOpt2 = false, coldOpt3 = false } = flags;
 
-  // Clone pages and optionally prepend 1 new submission for specified users
   const pagesCopy = new Map();
   for (const [u, pages] of workload.userPages.entries()) {
     pagesCopy.set(
@@ -258,9 +270,13 @@ async function simulateVisit({
     }
   }
 
+  // Seed AtCoder localStorage keys that already exist on the user's browser
+  localStorage.setItem("fav", JSON.stringify(users.filter((u) => u !== workload.currentUser)));
+  localStorage.setItem("favOnly", "true");
+
   const clock = createVirtualClock();
-  const origin = createOriginServer(clock, pagesCopy);
-  const nowBase = isExpired ? 2_000_000_000 : 1_000_000_000;
+  const origin = createOriginServer(clock, pagesCopy, { rateLimitWindowMs });
+  const nowBase = 1_000_000_000;
 
   const client = createAtCoderClient({
     fetchImpl: origin.fetchImpl,
@@ -269,10 +285,17 @@ async function simulateVisit({
     parseUserProfile: origin.parseUserProfile,
     localStorageImpl: localStorage,
     sessionStorageImpl: sessionStorage,
+    sleepImpl: (ms) => clock.wait(ms),
     nowImpl: () => nowBase + clock.now(),
+    randomImpl: () => 0.5, // Deterministic jitter = 1.0x
+    maxConcurrency: coldOpt2 ? 10 : 6,
+    minConcurrency: coldOpt2 ? 2 : 6,
+    maxRateLimitRetries: coldOpt2 ? 3 : 1,
+    rateLimitBackoffMs: 600,
     upsolveCacheTtlMs: 5 * 60 * 1000,
   });
 
+  client.writeLastUser(workload.currentUser);
   if (knownActivity) {
     for (const u of workload.upsolvers) {
       client.recordUpsolveActivity(u, "abc398", true);
@@ -280,25 +303,24 @@ async function simulateVisit({
     }
   }
 
-  const startAtMs = opt2 ? CONFIG.documentEndMs : CONFIG.tableReadyMs;
+  const startAtMs = opt2 ? CONFIG.documentEndMs : tableReadyMs;
   const visibleUpsolvers = new Set();
+  const fetchedUsers = new Set();
   const userSubs = new Map();
   const requestedProfiles = new Set();
 
   let firstRowAtMs = null;
   let allRowsAtMs = null;
   let submissionsDoneAtMs = null;
-  let allDoneAtMs = null;
 
   const expectedUpsolverCount = users.filter((u) => workload.upsolvers.has(u)).length;
 
   function recordRender() {
-    const paintedAt = Math.max(clock.now(), CONFIG.tableReadyMs);
     if (visibleUpsolvers.size > 0 && firstRowAtMs == null) {
-      firstRowAtMs = paintedAt;
+      firstRowAtMs = clock.now();
     }
     if (visibleUpsolvers.size >= expectedUpsolverCount && allRowsAtMs == null) {
-      allRowsAtMs = paintedAt;
+      allRowsAtMs = clock.now();
     }
   }
 
@@ -322,9 +344,20 @@ async function simulateVisit({
   }
 
   const runPromise = (async () => {
-    await clock.wait(startAtMs);
+    // Cold-Start #3: fire Wave-1 page=1 prefetch at document_start=10ms
+    if (coldOpt3) {
+      await clock.wait(CONFIG.documentStartMs);
+      startDocumentStartPrefetch({
+        contestId: CONFIG.contestId,
+        isVirtualStandings: false,
+        client,
+        isPageReload: isReload,
+      });
+      await clock.wait(Math.max(0, startAtMs - clock.now()));
+    } else {
+      await clock.wait(startAtMs);
+    }
 
-    // Cache lookup phase
     let usersToFetch = [...users];
     let baselineCacheHit = false;
 
@@ -345,7 +378,6 @@ async function simulateVisit({
       if (visibleUpsolvers.size > 0) recordRender();
       usersToFetch = users.filter((u) => !entries.get(u.toLowerCase())?.isFresh);
     } else {
-      // Baseline legacy sessionStorage whole-contest blob keyed by full sorted users list
       if (!isReload) {
         const raw = sessionStorage.getItem(`au_upsolve_v3_${CONFIG.contestId}`);
         if (raw) {
@@ -365,7 +397,6 @@ async function simulateVisit({
           }
         }
       }
-      // If Opt 3 is tested in isolation (without Opt 1 SWR), still allow reading stored watermarks
       if (opt3 && !baselineCacheHit) {
         const { entries } = client.readContestUserUpsolvesCache(CONFIG.contestId, users, {
           forceStale: true,
@@ -377,8 +408,7 @@ async function simulateVisit({
     }
 
     if (usersToFetch.length === 0) {
-      submissionsDoneAtMs = Math.max(clock.now(), CONFIG.tableReadyMs);
-      allDoneAtMs = submissionsDoneAtMs;
+      submissionsDoneAtMs = clock.now();
       return;
     }
 
@@ -406,6 +436,7 @@ async function simulateVisit({
             }
           : undefined,
         onUserFetched(username, { submissions, userRatingClass, incremental }) {
+          fetchedUsers.add(username.toLowerCase());
           const key = username.toLowerCase();
           const prev = userSubs.get(key) || [];
           const merged = incremental ? mergeSubmissions(submissions, prev) : submissions;
@@ -430,7 +461,7 @@ async function simulateVisit({
       }
     );
 
-    submissionsDoneAtMs = Math.max(clock.now(), CONFIG.tableReadyMs);
+    submissionsDoneAtMs = clock.now();
 
     if (!opt1) {
       const rows = sortUpsolveRows(
@@ -456,48 +487,40 @@ async function simulateVisit({
     }
 
     if (opt4) {
-      // Wait for table harvest if early-start finished before tableReadyMs
-      if (clock.now() < CONFIG.tableReadyMs) {
-        await clock.wait(CONFIG.tableReadyMs - clock.now());
+      if (clock.now() < tableReadyMs) {
+        await clock.wait(tableReadyMs - clock.now());
       }
       await hydrateProfiles([...visibleUpsolvers], { immediate: false });
     } else {
       await Promise.all(inFlightProfilePromises);
     }
-
-    allDoneAtMs = Math.max(clock.now(), CONFIG.tableReadyMs);
   })();
 
   await clock.drain();
   await runPromise;
 
   const stats = origin.getStats();
-  const afterTable = (t) => (t == null ? null : Math.max(0, t - CONFIG.tableReadyMs));
+  const afterTable = (t) => (t == null ? null : Math.max(0, t - tableReadyMs));
+  const droppedUsers = users.length - fetchedUsers.size;
 
   return {
+    firstRowFromNavMs: firstRowAtMs,
+    allRowsFromNavMs: allRowsAtMs,
+    submissionsDoneFromNavMs: submissionsDoneAtMs,
     firstRowAfterTableMs: afterTable(firstRowAtMs),
     allRowsAfterTableMs: afterTable(allRowsAtMs),
     submissionsDoneAfterTableMs: afterTable(submissionsDoneAtMs),
-    allDoneAfterTableMs: afterTable(allDoneAtMs),
     submissionRequests: stats.submissionRequests,
     profileRequests: stats.profileRequests,
+    rateLimitResponses: stats.rateLimitResponses,
     totalRequests: stats.totalRequests,
+    droppedUsers,
+    finalConcurrencyLimit: client.getConcurrencyLimit(),
   };
 }
 
-async function seedPriorVisit(flags, workload, localStorage, sessionStorage) {
-  await simulateVisit({
-    flags,
-    workload,
-    users: workload.users,
-    localStorage,
-    sessionStorage,
-    knownActivity: flags.opt4,
-  });
-}
-
 function formatMs(ms) {
-  return `${ms}ms`;
+  return ms == null ? "dropped" : `${ms}ms`;
 }
 
 function printTable(title, rows) {
@@ -506,136 +529,129 @@ function printTable(title, rows) {
 }
 
 async function main() {
-  const workload = buildWorkload();
-  const variants = [
-    { name: "Baseline", flags: { opt1: false, opt2: false, opt3: false, opt4: false } },
+  const stdWorkload = buildWorkload({ totalFriends: 30, extraHeavy: false });
+  const largeWorkload = buildWorkload({ totalFriends: 50, extraHeavy: true });
+
+  const coldVariants = [
     {
-      name: "Opt 1 only (SWR + localStorage)",
-      flags: { opt1: true, opt2: false, opt3: false, opt4: false },
+      name: "0. Original Baseline (conc=6, table_ready)",
+      flags: {
+        opt1: false,
+        opt2: false,
+        opt3: false,
+        opt4: false,
+        coldOpt2: false,
+        coldOpt3: false,
+      },
     },
     {
-      name: "Opt 2 only (Early document_end)",
-      flags: { opt1: false, opt2: true, opt3: false, opt4: false },
+      name: "1. Previous (Opts 1-4, conc=6, doc_end)",
+      flags: { opt1: true, opt2: true, opt3: true, opt4: true, coldOpt2: false, coldOpt3: false },
     },
     {
-      name: "Opt 3 only (Delta pagination)",
-      flags: { opt1: false, opt2: false, opt3: true, opt4: false },
+      name: "2. + Cold #2 only (HTTP/2 conc=10 + AIMD)",
+      flags: { opt1: true, opt2: true, opt3: true, opt4: true, coldOpt2: true, coldOpt3: false },
     },
     {
-      name: "Opt 4 only (Priority + Defer)",
-      flags: { opt1: false, opt2: false, opt3: false, opt4: true },
+      name: "3. + Cold #3 only (doc_start Wave-1)",
+      flags: { opt1: true, opt2: true, opt3: true, opt4: true, coldOpt2: false, coldOpt3: true },
     },
-    { name: "All (1 + 2 + 3 + 4)", flags: { opt1: true, opt2: true, opt3: true, opt4: true } },
+    {
+      name: "4. Full Stack (Opts 1-4 + Cold #2 + #3)",
+      flags: { opt1: true, opt2: true, opt3: true, opt4: true, coldOpt2: true, coldOpt3: true },
+    },
   ];
 
-  console.log("AtCoder Plus Standings Fetch Benchmark");
+  console.log("AtCoder Plus Cold-Start Standings Fetch Benchmark (HTTP/2)");
   console.log(
-    "Model: 31 users (8 upsolvers: 3x3p, 2x2p, 3x1p; 23 non-upsolvers: 1p; 4 non-participant profiles)"
-  );
-  console.log(
-    `Timing: document_end=${CONFIG.documentEndMs}ms, table_ready=${CONFIG.tableReadyMs}ms, sub_page=${CONFIG.subPageLatencyMs}ms, profile=${CONFIG.profileLatencyMs}ms, sockets=${CONFIG.originSocketLimit}`
-  );
-  console.log(
-    "All latencies below are measured AFTER the standings table becomes visible (0ms = instant).\n"
+    `Timing: document_start=${CONFIG.documentStartMs}ms, document_end=${CONFIG.documentEndMs}ms, sub_page=${CONFIG.subPageLatencyMs}ms, profile=${CONFIG.profileLatencyMs}ms\n`
   );
 
-  // Scenario 1: Cold First Visit (prior contest activity exists for Opt 4)
-  const coldRows = [];
-  for (const v of variants) {
+  // Cold-Start A: 31 users (8 upsolvers, 39 pages), fast contest table (550ms)
+  const coldARows = [];
+  for (const v of coldVariants) {
     const res = await simulateVisit({
       flags: v.flags,
-      workload,
-      users: workload.users,
+      workload: stdWorkload,
+      users: stdWorkload.users,
       localStorage: createMemoryStorage(),
       sessionStorage: createMemoryStorage(),
+      tableReadyMs: CONFIG.fastTableReadyMs,
       knownActivity: v.flags.opt4,
     });
-    coldRows.push({
+    coldARows.push({
       Variant: v.name,
-      "First Row": formatMs(res.firstRowAfterTableMs),
-      "All 8 Rows": formatMs(res.allRowsAfterTableMs),
-      "Subs Done": formatMs(res.submissionsDoneAfterTableMs),
+      "All 8 Rows (t=0)": formatMs(res.allRowsFromNavMs),
+      "All 8 Wait (>550ms)": formatMs(res.allRowsAfterTableMs),
+      "Subs Done (t=0)": formatMs(res.submissionsDoneFromNavMs),
+      "Subs Wait (>550ms)": formatMs(res.submissionsDoneAfterTableMs),
       "HTTP Reqs": `${res.totalRequests} (${res.submissionRequests}s+${res.profileRequests}p)`,
     });
   }
-  printTable("Scenario 1: Cold First Visit (new contest)", coldRows);
+  printTable(
+    "Cold-Start A: 31 Users (8 upsolvers, 39 pages) - Fast Table (table_ready=550ms)",
+    coldARows
+  );
 
-  // Scenario 2: Revisit in New Tab within 5-min TTL (sessionStorage is empty; localStorage persists)
-  const newTabRows = [];
-  for (const v of variants) {
-    const local = createMemoryStorage();
-    const firstSession = createMemoryStorage();
-    await seedPriorVisit(v.flags, workload, local, firstSession);
-
+  // Cold-Start B: 51 users (12 upsolvers, 63 pages), big ABC table (900ms)
+  const coldBRows = [];
+  for (const v of coldVariants) {
     const res = await simulateVisit({
       flags: v.flags,
-      workload,
-      users: workload.users,
-      localStorage: local,
-      sessionStorage: createMemoryStorage(), // New tab has fresh sessionStorage
+      workload: largeWorkload,
+      users: largeWorkload.users,
+      localStorage: createMemoryStorage(),
+      sessionStorage: createMemoryStorage(),
+      tableReadyMs: CONFIG.tableReadyMs,
       knownActivity: v.flags.opt4,
     });
-    newTabRows.push({
+    coldBRows.push({
       Variant: v.name,
-      "First Row": formatMs(res.firstRowAfterTableMs),
-      "All 8 Rows": formatMs(res.allRowsAfterTableMs),
-      "Subs Done": formatMs(res.submissionsDoneAfterTableMs),
+      "All 12 Rows (t=0)": formatMs(res.allRowsFromNavMs),
+      "All 12 Wait (>900ms)": formatMs(res.allRowsAfterTableMs),
+      "Subs Done (t=0)": formatMs(res.submissionsDoneFromNavMs),
+      "Subs Wait (>900ms)": formatMs(res.submissionsDoneAfterTableMs),
       "HTTP Reqs": `${res.totalRequests} (${res.submissionRequests}s+${res.profileRequests}p)`,
     });
   }
-  printTable("Scenario 2: Revisit in New Tab (within 5-min TTL)", newTabRows);
+  printTable(
+    "Cold-Start B: 51 Users (12 upsolvers, 63 pages) - Big ABC Table (table_ready=900ms)",
+    coldBRows
+  );
 
-  // Scenario 3: Page Reload (F5) / Expired Cache with 2 new submissions
-  const reloadRows = [];
-  for (const v of variants) {
-    const local = createMemoryStorage();
-    const session = createMemoryStorage();
-    await seedPriorVisit(v.flags, workload, local, session);
-
+  // Cold-Start C: Rate-Limit Burst Resilience (simulated 800ms 429 window during fetch)
+  const rateLimitRows = [];
+  const burstVariants = [
+    {
+      name: "Previous (conc=6, 1 fixed retry, no AIMD)",
+      flags: { opt1: true, opt2: true, opt3: true, opt4: true, coldOpt2: false, coldOpt3: false },
+    },
+    {
+      name: "Full Stack (conc=10, AIMD 3-retry + doc_start)",
+      flags: { opt1: true, opt2: true, opt3: true, opt4: true, coldOpt2: true, coldOpt3: true },
+    },
+  ];
+  for (const v of burstVariants) {
     const res = await simulateVisit({
       flags: v.flags,
-      workload,
-      users: workload.users,
-      localStorage: local,
-      sessionStorage: session,
-      isReload: true,
-      newSubmissionUsers: ["friend_06", "friend_27"],
-      knownActivity: v.flags.opt4,
+      workload: stdWorkload,
+      users: stdWorkload.users,
+      localStorage: createMemoryStorage(),
+      sessionStorage: createMemoryStorage(),
+      tableReadyMs: CONFIG.tableReadyMs,
+      knownActivity: true,
+      rateLimitWindowMs: { start: 300, end: 1100 },
     });
-    reloadRows.push({
+    rateLimitRows.push({
       Variant: v.name,
-      "Initial Paint": formatMs(res.allRowsAfterTableMs),
-      "Fresh Sync": formatMs(res.submissionsDoneAfterTableMs),
-      "HTTP Reqs": `${res.totalRequests} (${res.submissionRequests}s+${res.profileRequests}p)`,
+      "Dropped Users": res.droppedUsers,
+      "All 8 Rows (t=0)": formatMs(res.allRowsFromNavMs),
+      "Subs Done (t=0)": formatMs(res.submissionsDoneFromNavMs),
+      "429s Hit": res.rateLimitResponses,
+      "End Conc Limit": res.finalConcurrencyLimit,
     });
   }
-  printTable("Scenario 3: Page Reload (F5) / Expired Cache (2 new subs)", reloadRows);
-
-  // Scenario 4: Add 1 New Favorite Friend within 5-min TTL (same tab)
-  const addFavRows = [];
-  const extendedUsers = [...workload.users, "new_friend_31"];
-  workload.userPages.set("new_friend_31", [[]]);
-  for (const v of variants) {
-    const local = createMemoryStorage();
-    const session = createMemoryStorage();
-    await seedPriorVisit(v.flags, workload, local, session);
-
-    const res = await simulateVisit({
-      flags: v.flags,
-      workload,
-      users: extendedUsers,
-      localStorage: local,
-      sessionStorage: session,
-      knownActivity: v.flags.opt4,
-    });
-    addFavRows.push({
-      Variant: v.name,
-      "Existing 8 Rows": formatMs(res.allRowsAfterTableMs),
-      "Sync Done": formatMs(res.submissionsDoneAfterTableMs),
-      "HTTP Reqs": `${res.totalRequests} (${res.submissionRequests}s+${res.profileRequests}p)`,
-    });
-  }
-  printTable("Scenario 4: Add 1 New Favorite Friend (within 5-min TTL)", addFavRows);
+  printTable("Cold-Start C: 800ms HTTP 429 Burst Resilience (31 Users)", rateLimitRows);
 }
 
 main();
