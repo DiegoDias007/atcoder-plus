@@ -1,10 +1,12 @@
 import { createAtCoderClient } from "./atcoder/client.js";
+import { createProblemsClient } from "./atcoder/problems-client.js";
 import {
   createNativeStyleHarvester,
   createStandingsObserver,
   getStandingsTable,
 } from "./atcoder/standings-dom.js";
 import { createPageContext, detectPageReload } from "./bridge/page-context.js";
+import { mountActivityHeatmapFeature } from "./features/activity-heatmap/index.js";
 import { syncSolvedColumn } from "./features/solved-column/index.js";
 import { mountTasksStatusFeature } from "./features/tasks-status/index.js";
 import {
@@ -27,6 +29,20 @@ function matchTasksRoute(pathname) {
   return {
     contestId: match[1],
   };
+}
+
+function matchUserProfileRoute(pathname) {
+  const match = pathname.match(/^\/users\/([^/?#]+)\/?$/);
+  if (!match) return null;
+  try {
+    return {
+      urlHandle: decodeURIComponent(match[1]),
+    };
+  } catch (_) {
+    return {
+      urlHandle: match[1],
+    };
+  }
 }
 
 function onDomReady(fn) {
@@ -107,6 +123,18 @@ function boot() {
     onDomReady(() => {
       const client = createAtCoderClient();
       mountTasksStatusFeature({ contestId: tasksRoute.contestId, client });
+    });
+    return;
+  }
+
+  const profileRoute = matchUserProfileRoute(window.location.pathname);
+  if (profileRoute) {
+    onDomReady(() => {
+      const problemsClient = createProblemsClient();
+      mountActivityHeatmapFeature({
+        urlHandle: profileRoute.urlHandle,
+        problemsClient,
+      });
     });
   }
 }

@@ -2,9 +2,12 @@
   "manifest_version": 3,
   "name": "AtCoder Plus",
   "version": "1.0.0",
-  "description": "Quality-of-life enhancements for AtCoder, including a Solved count column, Codeforces-style continuous upsolved friends rows, and solved/attempted highlighting on contest task lists.",
+  "description": "Quality-of-life enhancements for AtCoder, including a Solved count column, Codeforces-style continuous upsolved friends rows, solved/attempted highlighting on contest task lists, and a user profile activity heatmap.",
   "permissions": [],
-  "host_permissions": ["https://atcoder.jp/*"],
+  "host_permissions": ["https://atcoder.jp/*", "https://kenkoooo.com/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
   "content_scripts": [
     {
       "matches": ["https://atcoder.jp/contests/*/standings*"],
@@ -15,7 +18,8 @@
     {
       "matches": [
         "https://atcoder.jp/contests/*/standings*",
-        "https://atcoder.jp/contests/*/tasks*"
+        "https://atcoder.jp/contests/*/tasks*",
+        "https://atcoder.jp/users/*"
       ],
       "js": ["content.js"],
       "css": ["styles.css"],
