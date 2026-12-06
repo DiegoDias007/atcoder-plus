@@ -5,9 +5,10 @@ function init() {
   const BRIDGE_SOURCE = "atcoder-upsolve-bridge";
   const CONTENT_SOURCE = "atcoder-upsolve-content";
   const CACHE_TTL_MS = 5 * 60 * 1000;
-  const MAX_CONCURRENCY = 2;
-  const BATCH_DELAY_MS = 120;
+  const MAX_CONCURRENCY = 6;
+  const RATE_LIMIT_BACKOFF_MS = 600;
   const MAX_PAGES_PER_USER = 5;
+  const domParser = new DOMParser();
 
   const pathMatch = window.location.pathname.match(/^\/contests\/([^/]+)\/standings(\/([^/?#]+))?/);
   if (!pathMatch) return;
@@ -44,7 +45,9 @@ function init() {
     taskScreenNames: [], // ordered list matching task header columns
     upsolveRows: [],
     loading: false,
-    loadedKey: null, // tracks (contestId + target users) to avoid redundant fetches
+    hasFetchedThisPage: false, // once fetched, stay static until manual page reload
+    contextReceived: false,
+    contextWaitExpired: false,
     bypassCacheOnce: isPageReload(),
     observer: null,
     isMutating: false,
@@ -448,51 +451,8 @@ function init() {
     }
   }
 
-  async function fetchStandingsJsonMeta() {
-    try {
-      const resp = await fetch(`/contests/${encodeURIComponent(contestId)}/standings/json`, {
-        credentials: "same-origin",
-      });
-      if (!resp.ok) return;
-      const data = await resp.json();
-
-      if (Array.isArray(data.TaskInfo) && state.taskScreenNames.length === 0) {
-        state.taskScreenNames = data.TaskInfo.map((t) => t.TaskScreenName).filter(Boolean);
-      }
-
-      if (Array.isArray(data.StandingsData)) {
-        const targetSet = new Set(
-          Logic.buildTargetUsers(state.context.favorites, state.context.userScreenName).map((u) =>
-            u.toLowerCase()
-          )
-        );
-        for (const entry of data.StandingsData) {
-          if (!entry || !entry.UserScreenName) continue;
-          const key = entry.UserScreenName.toLowerCase();
-          if (targetSet.size > 0 && !targetSet.has(key)) continue;
-
-          const prev = state.userMeta.get(key) || {};
-          const rating =
-            typeof entry.Rating === "number" && entry.Rating > 0 ? entry.Rating : entry.OldRating;
-          const flagSrc = entry.Country
-            ? `//img.atcoder.jp/assets/flag/${entry.Country}.png`
-            : prev.flagSrc || null;
-
-          state.userMeta.set(key, {
-            displayName: entry.UserScreenName,
-            ratingClass: prev.ratingClass || Logic.getRatingColorClass(rating),
-            flagSrc,
-            prefixNodes: prev.prefixNodes || [],
-          });
-        }
-      }
-    } catch (_) {
-      // Non-fatal: DOM metadata fallback is still available
-    }
-  }
-
   function getCacheKey() {
-    return `au_upsolve_v2_${contestId}`;
+    return `au_upsolve_v3_${contestId}`;
   }
 
   function readCache(targetUsers) {
@@ -532,18 +492,16 @@ function init() {
    * Stops pagination as soon as submissions reach <= endTimeMs.
    */
   async function fetchUserOutOfContestSubmissions(username, endTimeMs) {
-    const domParser = new DOMParser();
     const collected = [];
 
     for (let page = 1; page <= MAX_PAGES_PER_USER; page++) {
       const url = `/contests/${encodeURIComponent(contestId)}/submissions?f.User=${encodeURIComponent(username)}&page=${page}`;
-      const resp = await fetch(url, { credentials: "same-origin" });
-      if (!resp.ok) {
-        if (resp.status === 429) {
-          await sleep(1000);
-        }
-        break;
+      let resp = await fetch(url, { credentials: "same-origin" });
+      if (resp.status === 429) {
+        await sleep(RATE_LIMIT_BACKOFF_MS);
+        resp = await fetch(url, { credentials: "same-origin" });
       }
+      if (!resp.ok) break;
 
       const html = await resp.text();
       const doc = domParser.parseFromString(html, "text/html");
@@ -574,20 +532,39 @@ function init() {
       if (reachedContestPeriod || !hasNextPage) {
         break;
       }
-      await sleep(BATCH_DELAY_MS);
     }
 
     return collected;
   }
 
+  let streamRenderScheduled = false;
+  function scheduleStreamRender() {
+    if (streamRenderScheduled) return;
+    streamRenderScheduled = true;
+    requestAnimationFrame(() => {
+      streamRenderScheduled = false;
+      renderAll();
+    });
+  }
+
   async function loadUpsolveData() {
+    if (state.hasFetchedThisPage || state.loading) {
+      return;
+    }
+
+    // Wait briefly for page-bridge context so we have the complete favorites list on the first fetch
+    if (!state.contextReceived && !state.contextWaitExpired) {
+      return;
+    }
+
     const endTimeMs = state.context.endTimeMs || Parser.parseContestEndTimeFromDom(document);
     if (!endTimeMs || Date.now() <= endTimeMs) {
       // Contest has not ended yet
       return;
     }
 
-    const domFavUsers = [];
+    const domParticipants = [];
+    const domNonParticipants = [];
     const foundTable = getStandingsTable();
     if (foundTable && isFavoritesOnlyActive(foundTable.tbody)) {
       for (const row of foundTable.tbody.children) {
@@ -596,23 +573,23 @@ function init() {
         const name = userLink
           ? (userLink.textContent || "").trim()
           : (row.children[1]?.textContent || "").trim();
-        if (name && name !== "-") domFavUsers.push(name);
+        if (!name || name === "-") continue;
+        if (isNonParticipantRow(row)) {
+          domNonParticipants.push(name);
+        } else {
+          domParticipants.push(name);
+        }
       }
     }
 
+    // Prioritize current user and contest participants first so likely upsolvers appear immediately
     const targetUsers = Logic.buildTargetUsers(
-      [...state.context.favorites, ...domFavUsers],
+      [...domParticipants, ...state.context.favorites, ...domNonParticipants],
       state.context.userScreenName
     );
     if (targetUsers.length === 0) return;
 
-    const loadKey = `${contestId}:${targetUsers
-      .map((u) => u.toLowerCase())
-      .sort()
-      .join(",")}`;
-    if (state.loading || state.loadedKey === loadKey) {
-      return;
-    }
+    state.hasFetchedThisPage = true;
 
     const shouldBypassCache = state.bypassCacheOnce;
     state.bypassCacheOnce = false;
@@ -621,8 +598,6 @@ function init() {
       const cached = readCache(targetUsers);
       if (cached) {
         state.upsolveRows = cached;
-        state.loadedKey = loadKey;
-        await fetchStandingsJsonMeta();
         renderAll();
         return;
       }
@@ -631,44 +606,35 @@ function init() {
     const gen = ++state.fetchGeneration;
     state.loading = true;
 
-    await fetchStandingsJsonMeta();
-
     const allowedTasks = state.taskScreenNames.length > 0 ? new Set(state.taskScreenNames) : null;
     const aggregated = [];
+    let nextIndex = 0;
 
-    try {
-      for (let i = 0; i < targetUsers.length; i += MAX_CONCURRENCY) {
+    async function worker() {
+      while (nextIndex < targetUsers.length) {
         if (gen !== state.fetchGeneration) return;
-        const batch = targetUsers.slice(i, i + MAX_CONCURRENCY);
-        const batchResults = await Promise.all(
-          batch.map(async (user) => {
-            try {
-              const subs = await fetchUserOutOfContestSubmissions(user, endTimeMs);
-              return Logic.aggregateUserUpsolves(user, subs, endTimeMs, allowedTasks);
-            } catch (_) {
-              return null;
-            }
-          })
-        );
-
-        for (const item of batchResults) {
+        const user = targetUsers[nextIndex++];
+        try {
+          const subs = await fetchUserOutOfContestSubmissions(user, endTimeMs);
+          if (gen !== state.fetchGeneration) return;
+          const item = Logic.aggregateUserUpsolves(user, subs, endTimeMs, allowedTasks);
           if (item?.hasAnyActivity) {
             aggregated.push(item);
+            state.upsolveRows = Logic.sortUpsolveRows(aggregated);
+            scheduleStreamRender();
           }
-        }
-
-        if (gen !== state.fetchGeneration) return;
-        state.upsolveRows = Logic.sortUpsolveRows(aggregated);
-        renderAll();
-
-        if (i + MAX_CONCURRENCY < targetUsers.length) {
-          await sleep(BATCH_DELAY_MS);
+        } catch (_) {
+          // Ignore individual user fetch errors so remaining users still load
         }
       }
+    }
+
+    try {
+      const workerCount = Math.min(MAX_CONCURRENCY, targetUsers.length);
+      await Promise.all(Array.from({ length: workerCount }, () => worker()));
 
       if (gen !== state.fetchGeneration) return;
       state.upsolveRows = Logic.sortUpsolveRows(aggregated);
-      state.loadedKey = loadKey;
       writeCache(targetUsers, state.upsolveRows);
     } finally {
       if (gen === state.fetchGeneration) {
@@ -933,6 +899,7 @@ function init() {
     if (!data || data.source !== BRIDGE_SOURCE || data.type !== "CONTEXT") return;
 
     const payload = data.payload || {};
+    state.contextReceived = true;
     state.context = {
       ...state.context,
       ...payload,
@@ -941,6 +908,14 @@ function init() {
 
     scheduleRenderAndCheckLoad();
   });
+
+  // Fallback timer in case MAIN-world bridge context is delayed
+  setTimeout(() => {
+    if (!state.contextReceived) {
+      state.contextWaitExpired = true;
+      scheduleRenderAndCheckLoad();
+    }
+  }, 400);
 
   // Boot
   attachObserver();
