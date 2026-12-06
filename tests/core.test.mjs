@@ -1,10 +1,7 @@
-import test from "node:test";
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-
-const require = createRequire(import.meta.url);
-const Parser = require("../src/parser.js");
-const Logic = require("../src/logic.js");
+import test from "node:test";
+import * as Logic from "../src/logic.js";
+import * as Parser from "../src/parser.js";
 
 test("parseAtCoderTimestamp parses JST and ISO formats accurately", () => {
   const jst = Parser.parseAtCoderTimestamp("2026-04-12 22:45:10+0900");

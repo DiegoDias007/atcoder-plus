@@ -1,0 +1,19 @@
+{
+  "name": "atcoder-plus",
+  "version": "1.0.0",
+  "description": "Quality-of-life Chrome extension for AtCoder standings, including a Solved column and Codeforces-style continuous upsolved friends rows.",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "watch": "node scripts/build.mjs --watch",
+    "test": "node --test tests/*.test.mjs",
+    "lint": "biome lint .",
+    "format": "biome format --write .",
+    "check": "biome check ."
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^1.9.4",
+    "esbuild": "^0.25.0"
+  }
+}

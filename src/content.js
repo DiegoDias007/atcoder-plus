@@ -1,7 +1,7 @@
-(() => {
-  const Parser = window.AtCoderUpsolveParser;
-  const Logic = window.AtCoderUpsolveLogic;
-  if (!Parser || !Logic) return;
+import * as Logic from "./logic.js";
+import * as Parser from "./parser.js";
+
+function init() {
 
   const BRIDGE_SOURCE = "atcoder-upsolve-bridge";
   const CONTENT_SOURCE = "atcoder-upsolve-content";
@@ -845,4 +845,6 @@
   attachObserver();
   requestBridgeContext();
   scheduleRenderAndCheckLoad();
-})();
+}
+
+init();

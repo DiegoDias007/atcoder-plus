@@ -1,18 +1,10 @@
-((root, factory) => {
-  const exportsObj = factory();
-  if (typeof module === "object" && module.exports) {
-    module.exports = exportsObj;
-  } else {
-    root.AtCoderUpsolveLogic = exportsObj;
-  }
-})(typeof globalThis !== "undefined" ? globalThis : this, () => {
-  const IGNORED_VERDICTS = new Set(["CE", "WJ", "WR", ""]);
+export const IGNORED_VERDICTS = new Set(["CE", "WJ", "WR", ""]);
 
   /**
    * Build a deduplicated list of target handles (favorites + logged-in user).
    * Preserves original casing of the first occurrence.
    */
-  function buildTargetUsers(favorites, currentUser) {
+export function buildTargetUsers(favorites, currentUser) {
     const seen = new Set();
     const result = [];
 
@@ -52,7 +44,7 @@
    *   - `wrongCount = total non-CE/WJ out-of-contest attempts`
    *   - `submissionUrl = URL of the latest out-of-contest attempt.
    */
-  function aggregateUserUpsolves(username, submissions, endTimeMs, allowedTaskSet) {
+export function aggregateUserUpsolves(username, submissions, endTimeMs, allowedTaskSet) {
     const outOfContest = (submissions || []).filter((sub) => {
       if (!sub || typeof sub.timestampMs !== "number") return false;
       if (typeof endTimeMs === "number" && sub.timestampMs <= endTimeMs) return false;
@@ -151,7 +143,7 @@
    * 3. Lower totalWrong first
    * 4. Username alphabetically (case-insensitive)
    */
-  function sortUpsolveRows(rows) {
+export function sortUpsolveRows(rows) {
     return [...rows].sort((a, b) => {
       if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
       if (b.solvedCount !== a.solvedCount) return b.solvedCount - a.solvedCount;
@@ -163,7 +155,7 @@
   /**
    * Map an AtCoder rating integer to its standard CSS color class.
    */
-  function getRatingColorClass(rating) {
+export function getRatingColorClass(rating) {
     if (typeof rating !== "number" || rating <= 0) return "user-unrated";
     if (rating < 400) return "user-gray";
     if (rating < 800) return "user-brown";
@@ -173,13 +165,4 @@
     if (rating < 2400) return "user-yellow";
     if (rating < 2800) return "user-orange";
     return "user-red";
-  }
-
-  return {
-    IGNORED_VERDICTS,
-    buildTargetUsers,
-    aggregateUserUpsolves,
-    sortUpsolveRows,
-    getRatingColorClass,
-  };
-});
+}

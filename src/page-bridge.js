@@ -1,5 +1,4 @@
-(() => {
-  const MESSAGE_SOURCE = "atcoder-upsolve-bridge";
+const MESSAGE_SOURCE = "atcoder-upsolve-bridge";
   const REQUEST_SOURCE = "atcoder-upsolve-content";
 
   function toTimestampMs(value) {
@@ -103,5 +102,4 @@
     }
   });
 
-  publishContext();
-})();
+publishContext();

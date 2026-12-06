@@ -1,19 +1,11 @@
-((root, factory) => {
-  const exportsObj = factory();
-  if (typeof module === "object" && module.exports) {
-    module.exports = exportsObj;
-  } else {
-    root.AtCoderUpsolveParser = exportsObj;
-  }
-})(typeof globalThis !== "undefined" ? globalThis : this, () => {
-  /**
-   * Parse an AtCoder timestamp string such as:
-   *   "2026-04-12 22:45:10+0900"
-   *   "2026-04-12 22:45:10+09:00"
-   *   "2026-04-12T22:45:10Z"
-   * Returns epoch milliseconds, or null if invalid.
-   */
-  function parseAtCoderTimestamp(text) {
+/**
+ * Parse an AtCoder timestamp string such as:
+ *   "2026-04-12 22:45:10+0900"
+ *   "2026-04-12 22:45:10+09:00"
+ *   "2026-04-12T22:45:10Z"
+ * Returns epoch milliseconds, or null if invalid.
+ */
+export function parseAtCoderTimestamp(text) {
     if (typeof text !== "string") return null;
     const trimmed = text.trim();
     if (!trimmed) return null;
@@ -28,7 +20,7 @@
    * Extract the task screen name from a task href like:
    *   "/contests/abc400/tasks/abc400_d"
    */
-  function extractTaskScreenName(href) {
+export function extractTaskScreenName(href) {
     if (typeof href !== "string") return null;
     const match = href.match(/\/tasks\/([^/?#]+)/);
     return match ? match[1] : null;
@@ -49,7 +41,7 @@
    *   8: Memory
    *   9: Detail (<a href="/contests/.../submissions/<id>">)
    */
-  function parseSubmissionsDocument(doc) {
+export function parseSubmissionsDocument(doc) {
     if (!doc) return { submissions: [], hasNextPage: false };
 
     const rows = doc.querySelectorAll("table.table tbody tr");
@@ -111,19 +103,11 @@
    * Parse contest endTime from the DOM's `.contest-duration` element as a fallback
    * when `window.endTime` is not exposed.
    */
-  function parseContestEndTimeFromDom(doc) {
+export function parseContestEndTimeFromDom(doc) {
     if (!doc) return null;
     const times = doc.querySelectorAll(".contest-duration time, small.contest-duration time");
     if (times.length >= 2) {
       return parseAtCoderTimestamp(times[1].textContent || "");
     }
     return null;
-  }
-
-  return {
-    parseAtCoderTimestamp,
-    extractTaskScreenName,
-    parseSubmissionsDocument,
-    parseContestEndTimeFromDom,
-  };
-});
+}
