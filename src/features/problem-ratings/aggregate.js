@@ -1,4 +1,5 @@
 export const DEFAULT_BUCKET_SIZE = 100;
+export const DEFAULT_MAX_BUCKET_RATING = 3600;
 
 export const ATCODER_RATING_TIERS = [
   { name: "gray", min: 0, max: 399, fill: "#cccccc", stroke: "#444444" },
@@ -26,13 +27,19 @@ export function clipDifficulty(rawDifficulty) {
 }
 
 /**
- * Round a clipped difficulty to the nearest bucket (default 100).
+ * Floor a clipped difficulty into its bucket (default 100), capping the tail at `maxBucketRating`
+ * so every bucket stays strictly inside a single AtCoder color tier and extreme outliers group cleanly.
  */
-export function roundToNearestBucket(difficulty, bucketSize = DEFAULT_BUCKET_SIZE) {
+export function floorToBucket(
+  difficulty,
+  bucketSize = DEFAULT_BUCKET_SIZE,
+  maxBucketRating = DEFAULT_MAX_BUCKET_RATING
+) {
   if (typeof difficulty !== "number" || !Number.isFinite(difficulty)) {
     return null;
   }
-  return Math.max(0, Math.round(difficulty / bucketSize) * bucketSize);
+  const floored = Math.max(0, Math.floor(difficulty / bucketSize) * bucketSize);
+  return Math.min(maxBucketRating, floored);
 }
 
 /**
@@ -80,7 +87,7 @@ export function computeYAxisTicks(maxCount, targetTickCount = 6) {
 export function buildProblemRatingsBuckets(
   problemIds,
   difficulties,
-  { bucketSize = DEFAULT_BUCKET_SIZE } = {}
+  { bucketSize = DEFAULT_BUCKET_SIZE, maxBucketRating = DEFAULT_MAX_BUCKET_RATING } = {}
 ) {
   if (!Array.isArray(problemIds) || !difficulties || typeof difficulties !== "object") {
     return { buckets: [], totalRatedSolved: 0, maxCount: 0 };
@@ -98,7 +105,7 @@ export function buildProblemRatingsBuckets(
     const clipped = clipDifficulty(rawDifficulty);
     if (clipped == null) continue;
 
-    const bucket = roundToNearestBucket(clipped, bucketSize);
+    const bucket = floorToBucket(clipped, bucketSize, maxBucketRating);
     if (bucket == null) continue;
 
     countsByBucket.set(bucket, (countsByBucket.get(bucket) || 0) + 1);
@@ -116,8 +123,11 @@ export function buildProblemRatingsBuckets(
     const count = countsByBucket.get(rating) || 0;
     if (count > maxCount) maxCount = count;
     const tier = getAtCoderRatingTier(rating);
+    const isTail = rating >= maxBucketRating;
     buckets.push({
       rating,
+      label: isTail ? `${rating}+` : String(rating),
+      rangeLabel: isTail ? `${rating}+` : `${rating}-${rating + bucketSize - 1}`,
       count,
       tier: tier.name,
       fill: tier.fill,

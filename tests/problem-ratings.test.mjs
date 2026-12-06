@@ -5,8 +5,8 @@ import {
   buildProblemRatingsBuckets,
   clipDifficulty,
   computeYAxisTicks,
+  floorToBucket,
   getAtCoderRatingTier,
-  roundToNearestBucket,
 } from "../src/features/problem-ratings/aggregate.js";
 
 function createMemoryStorage() {
@@ -27,13 +27,16 @@ test("clipDifficulty preserves >= 400 and maps < 400 to positive values", () => 
   assert.equal(clipDifficulty(Number.NaN), null);
 });
 
-test("roundToNearestBucket rounds to nearest 100", () => {
-  assert.equal(roundToNearestBucket(49), 0);
-  assert.equal(roundToNearestBucket(50), 100);
-  assert.equal(roundToNearestBucket(149), 100);
-  assert.equal(roundToNearestBucket(150), 200);
-  assert.equal(roundToNearestBucket(1249), 1200);
-  assert.equal(roundToNearestBucket(1250), 1300);
+test("floorToBucket floors to 100, preserves tier boundaries, and caps the tail", () => {
+  assert.equal(floorToBucket(0), 0);
+  assert.equal(floorToBucket(99), 0);
+  assert.equal(floorToBucket(100), 100);
+  assert.equal(floorToBucket(399), 300);
+  assert.equal(floorToBucket(400), 400);
+  assert.equal(floorToBucket(1299), 1200);
+  assert.equal(floorToBucket(3599), 3500);
+  assert.equal(floorToBucket(3600), 3600);
+  assert.equal(floorToBucket(4200), 3600);
 });
 
 test("getAtCoderRatingTier maps ratings to all 8 AtCoder tiers", () => {
@@ -56,23 +59,25 @@ test("computeYAxisTicks produces nice evenly spaced ticks covering maxCount", ()
   assert.equal(ticks[ticks.length - 1], top);
 });
 
-test("buildProblemRatingsBuckets deduplicates, omits unrated, and skips empty buckets", () => {
-  const problemIds = ["abc001_a", "abc001_a", "abc001_b", "abc001_c", "unrated_1"];
+test("buildProblemRatingsBuckets deduplicates, omits unrated, floors within tiers, and caps tail", () => {
+  const problemIds = ["abc001_a", "abc001_a", "abc001_b", "abc001_c", "agc001_f", "unrated_1"];
   const difficulties = {
-    abc001_a: 840, // -> 800
-    abc001_b: 860, // -> 900
-    abc001_c: 1140, // -> 1100
+    abc001_a: 399, // -> 300 (gray)
+    abc001_b: 860, // -> 800 (green)
+    abc001_c: 1140, // -> 1100 (green)
+    agc001_f: 3950, // -> 3600+ (red)
   };
 
   const result = buildProblemRatingsBuckets(problemIds, difficulties);
-  assert.equal(result.totalRatedSolved, 3);
+  assert.equal(result.totalRatedSolved, 4);
   assert.equal(result.maxCount, 1);
   assert.deepEqual(
-    result.buckets.map((b) => [b.rating, b.count, b.tier]),
+    result.buckets.map((b) => [b.rating, b.label, b.rangeLabel, b.count, b.tier]),
     [
-      [800, 1, "green"],
-      [900, 1, "green"],
-      [1100, 1, "green"],
+      [300, "300", "300-399", 1, "gray"],
+      [800, "800", "800-899", 1, "green"],
+      [1100, "1100", "1100-1199", 1, "green"],
+      [3600, "3600+", "3600+", 1, "red"],
     ]
   );
 });

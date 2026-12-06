@@ -2,12 +2,12 @@ import { computeYAxisTicks } from "./aggregate.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
-const CHART_HEIGHT = 270;
+const CHART_HEIGHT = 300;
 const MARGIN_TOP = 16;
 const MARGIN_RIGHT = 16;
 const MARGIN_BOTTOM = 32;
 const MARGIN_LEFT = 42;
-const MIN_CHART_WIDTH = 640;
+const MIN_CHART_WIDTH = 1040;
 const MIN_SLOT_WIDTH = 34;
 const BAR_WIDTH_RATIO = 0.68;
 
@@ -19,9 +19,10 @@ function createSvgElement(tag, attrs = {}) {
   return el;
 }
 
-function formatTooltipText(rating, count) {
-  const noun = count === 1 ? "problem" : "problems";
-  return `${rating}: ${count} ${noun} solved`;
+function formatTooltipText(bucket) {
+  const noun = bucket.count === 1 ? "problem" : "problems";
+  const label = bucket.rangeLabel ?? String(bucket.rating);
+  return `${label}: ${bucket.count} ${noun} solved`;
 }
 
 /**
@@ -213,7 +214,7 @@ export function createProblemRatingsView({ onRefresh } = {}) {
         const barHeight = Math.max(2, (bucket.count / top) * plotHeight);
         const barX = centerX - barWidth / 2;
         const barY = MARGIN_TOP + plotHeight - barHeight;
-        const tipText = formatTooltipText(bucket.rating, bucket.count);
+        const tipText = formatTooltipText(bucket);
 
         const rect = createSvgElement("rect", {
           class: "au-ratings-bar",
@@ -244,7 +245,7 @@ export function createProblemRatingsView({ onRefresh } = {}) {
         y: MARGIN_TOP + plotHeight + 18,
         "text-anchor": "middle",
       });
-      xLabel.textContent = String(bucket.rating);
+      xLabel.textContent = bucket.label ?? String(bucket.rating);
       svg.appendChild(xLabel);
     });
 
