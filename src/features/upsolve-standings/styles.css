@@ -1,24 +1,3 @@
-/* AtCoder Plus - Native AtCoder standings styles */
-
-th.au-solved-th {
-  width: 5%;
-  min-width: 52px;
-  text-align: center;
-  vertical-align: middle !important;
-  white-space: nowrap;
-}
-
-td.au-solved-cell {
-  text-align: center;
-  vertical-align: middle !important;
-  white-space: nowrap;
-}
-
-.au-solved-num {
-  font-weight: 700;
-  color: #333;
-}
-
 .au-dash {
   color: #888;
 }
@@ -37,10 +16,6 @@ tr.au-hidden-row {
   > tbody:has(> tr.au-hidden-row)
   > tr:not(.info):not(.warning):not(:hover):nth-child(odd of :not(.au-hidden-row)) {
   background-color: #f9f9f9;
-}
-
-td.standings-result > p.au-result-line {
-  margin: 0;
 }
 
 tr.au-upsolve-row > td {

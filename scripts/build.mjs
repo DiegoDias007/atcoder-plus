@@ -8,19 +8,17 @@ const rootDir = path.resolve(__dirname, "..");
 const distDir = path.join(rootDir, "dist");
 const isWatch = process.argv.includes("--watch");
 
-async function copyStaticAssets() {
+async function copyManifest() {
   await mkdir(distDir, { recursive: true });
-  await Promise.all([
-    copyFile(path.join(rootDir, "manifest.json"), path.join(distDir, "manifest.json")),
-    copyFile(path.join(rootDir, "src", "styles.css"), path.join(distDir, "styles.css")),
-  ]);
+  await copyFile(path.join(rootDir, "manifest.json"), path.join(distDir, "manifest.json"));
 }
 
 const buildOptions = {
-  entryPoints: [
-    path.join(rootDir, "src", "content.js"),
-    path.join(rootDir, "src", "page-bridge.js"),
-  ],
+  entryPoints: {
+    content: path.join(rootDir, "src", "main.js"),
+    "page-bridge": path.join(rootDir, "src", "bridge", "page-bridge.js"),
+    styles: path.join(rootDir, "src", "styles", "main.css"),
+  },
   outdir: distDir,
   bundle: true,
   format: "iife",
@@ -30,15 +28,15 @@ const buildOptions = {
 };
 
 if (isWatch) {
-  await copyStaticAssets();
+  await copyManifest();
   const ctx = await esbuild.context({
     ...buildOptions,
     plugins: [
       {
-        name: "copy-static-assets",
+        name: "copy-manifest",
         setup(build) {
           build.onEnd(async () => {
-            await copyStaticAssets();
+            await copyManifest();
           });
         },
       },
@@ -48,6 +46,6 @@ if (isWatch) {
   console.log("Watching for changes...");
 } else {
   await rm(distDir, { recursive: true, force: true });
-  await copyStaticAssets();
+  await copyManifest();
   await esbuild.build(buildOptions);
 }

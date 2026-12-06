@@ -40,7 +40,7 @@ export function extractTaskScreenName(href) {
  *   9: Detail (<a href="/contests/.../submissions/<id>">)
  */
 export function parseSubmissionsDocument(doc) {
-  if (!doc) return { submissions: [], hasNextPage: false };
+  if (!doc) return { submissions: [], hasNextPage: false, userRatingClass: null };
 
   const rows = doc.querySelectorAll("table.table tbody tr");
   const submissions = [];

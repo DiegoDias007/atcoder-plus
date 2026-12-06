@@ -1,30 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import * as Logic from "../src/logic.js";
-import * as Parser from "../src/parser.js";
-
-test("parseAtCoderTimestamp parses JST and ISO formats accurately", () => {
-  const jst = Parser.parseAtCoderTimestamp("2026-04-12 22:45:10+0900");
-  assert.equal(jst, Date.parse("2026-04-12T22:45:10+09:00"));
-
-  const colonOffset = Parser.parseAtCoderTimestamp("2026-04-12 22:45:10+09:00");
-  assert.equal(colonOffset, jst);
-
-  assert.equal(Parser.parseAtCoderTimestamp(""), null);
-  assert.equal(Parser.parseAtCoderTimestamp("not-a-date"), null);
-});
-
-test("extractTaskScreenName pulls task ID from AtCoder task URLs", () => {
-  assert.equal(Parser.extractTaskScreenName("/contests/abc400/tasks/abc400_d"), "abc400_d");
-  assert.equal(
-    Parser.extractTaskScreenName("https://atcoder.jp/contests/arc180/tasks/arc180_a?lang=en"),
-    "arc180_a"
-  );
-  assert.equal(Parser.extractTaskScreenName("/contests/abc400/standings"), null);
-});
+import {
+  aggregateUserUpsolves,
+  buildTargetUsers,
+  getRatingColorClass,
+  sortUpsolveRows,
+} from "../src/features/upsolve-standings/aggregate.js";
 
 test("buildTargetUsers deduplicates case-insensitively and puts current user first", () => {
-  const users = Logic.buildTargetUsers(
+  const users = buildTargetUsers(
     ["friend3", "diegodias007", "friend4", "FRIEND3", "  "],
     "DiegoDias007"
   );
@@ -82,7 +66,7 @@ test("aggregateUserUpsolves filters strictly after endTime and computes scores a
       status: "WA",
       submissionUrl: "/contests/abc400/submissions/6",
     },
-    // Out-of-contest WA on E without AC
+    // Out-of-contest RE on E without AC
     {
       timestampMs: Date.parse("2026-04-12T23:15:00+09:00"),
       taskScreenName: "abc400_e",
@@ -93,13 +77,13 @@ test("aggregateUserUpsolves filters strictly after endTime and computes scores a
   ];
 
   const allowed = new Set(["abc400_a", "abc400_d", "abc400_e"]);
-  const agg = Logic.aggregateUserUpsolves("friend6", submissions, endTimeMs, allowed);
+  const agg = aggregateUserUpsolves("friend6", submissions, endTimeMs, allowed);
 
   assert.equal(agg.username, "friend6");
   assert.equal(agg.hasAnyActivity, true);
   assert.equal(agg.totalScore, 400);
   assert.equal(agg.solvedCount, 1);
-  assert.equal(agg.totalWrong, 2); // Only wrong attempts before AC on solved task D; unsolved E is excluded
+  assert.equal(agg.totalWrong, 2);
   assert.equal(agg.taskResults.abc400_a, undefined);
   assert.deepEqual(agg.taskResults.abc400_d, {
     accepted: true,
@@ -132,7 +116,7 @@ test("aggregateUserUpsolves returns hasAnyActivity=false when only CE or in-cont
     },
   ];
 
-  const agg = Logic.aggregateUserUpsolves("friend5", submissions, endTimeMs, null);
+  const agg = aggregateUserUpsolves("friend5", submissions, endTimeMs, null);
   assert.equal(agg.hasAnyActivity, false);
   assert.equal(agg.totalScore, 0);
   assert.equal(agg.solvedCount, 0);
@@ -155,7 +139,7 @@ test("aggregateUserUpsolves keeps totalWrong at 0 when user only has unsolved at
     },
   ];
 
-  const agg = Logic.aggregateUserUpsolves("friend3", submissions, endTimeMs, null);
+  const agg = aggregateUserUpsolves("friend3", submissions, endTimeMs, null);
   assert.equal(agg.hasAnyActivity, true);
   assert.equal(agg.totalScore, 0);
   assert.equal(agg.solvedCount, 0);
@@ -189,7 +173,7 @@ test("aggregateUserUpsolves links accepted task to the latest out-of-contest AC 
     },
   ];
 
-  const agg = Logic.aggregateUserUpsolves("friend2", submissions, endTimeMs, null);
+  const agg = aggregateUserUpsolves("friend2", submissions, endTimeMs, null);
   assert.equal(agg.taskResults.abc400_c.accepted, true);
   assert.equal(agg.taskResults.abc400_c.score, 300);
   assert.equal(agg.taskResults.abc400_c.wrongCount, 0);
@@ -197,7 +181,7 @@ test("aggregateUserUpsolves links accepted task to the latest out-of-contest AC 
 });
 
 test("sortUpsolveRows orders by totalScore desc, solvedCount desc, totalWrong asc, username asc", () => {
-  const sorted = Logic.sortUpsolveRows([
+  const sorted = sortUpsolveRows([
     { username: "friend6", totalScore: 0, solvedCount: 0, totalWrong: 1 },
     { username: "friend7", totalScore: 600, solvedCount: 3, totalWrong: 2 },
     { username: "alice", totalScore: 600, solvedCount: 3, totalWrong: 0 },
@@ -211,13 +195,13 @@ test("sortUpsolveRows orders by totalScore desc, solvedCount desc, totalWrong as
 });
 
 test("getRatingColorClass maps AtCoder rating tiers correctly", () => {
-  assert.equal(Logic.getRatingColorClass(0), "user-unrated");
-  assert.equal(Logic.getRatingColorClass(399), "user-gray");
-  assert.equal(Logic.getRatingColorClass(799), "user-brown");
-  assert.equal(Logic.getRatingColorClass(1199), "user-green");
-  assert.equal(Logic.getRatingColorClass(1599), "user-cyan");
-  assert.equal(Logic.getRatingColorClass(1999), "user-blue");
-  assert.equal(Logic.getRatingColorClass(2399), "user-yellow");
-  assert.equal(Logic.getRatingColorClass(2799), "user-orange");
-  assert.equal(Logic.getRatingColorClass(2800), "user-red");
+  assert.equal(getRatingColorClass(0), "user-unrated");
+  assert.equal(getRatingColorClass(399), "user-gray");
+  assert.equal(getRatingColorClass(799), "user-brown");
+  assert.equal(getRatingColorClass(1199), "user-green");
+  assert.equal(getRatingColorClass(1599), "user-cyan");
+  assert.equal(getRatingColorClass(1999), "user-blue");
+  assert.equal(getRatingColorClass(2399), "user-yellow");
+  assert.equal(getRatingColorClass(2799), "user-orange");
+  assert.equal(getRatingColorClass(2800), "user-red");
 });

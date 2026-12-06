@@ -1,0 +1,22 @@
+th.au-solved-th {
+  width: 5%;
+  min-width: 52px;
+  text-align: center;
+  vertical-align: middle !important;
+  white-space: nowrap;
+}
+
+td.au-solved-cell {
+  text-align: center;
+  vertical-align: middle !important;
+  white-space: nowrap;
+}
+
+.au-solved-num {
+  font-weight: 700;
+  color: #333;
+}
+
+td.standings-result > p.au-result-line {
+  margin: 0;
+}
