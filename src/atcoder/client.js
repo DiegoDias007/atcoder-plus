@@ -86,6 +86,7 @@ const DEFAULT_RATE_LIMIT_BACKOFF_MS = 600;
 const UPSOLVE_CONTEST_CACHE_PREFIX = "au_upsolve_contest_v1_";
 const UPSOLVE_CACHE_INDEX_KEY = "au_upsolve_index_v1";
 const UPSOLVE_ACTIVITY_KEY = "au_upsolve_activity_v1";
+const LAST_FAV_ONLY_KEY = "au_last_fav_only_v1";
 const MAX_TRACKED_ACTIVITY_USERS = 300;
 const MAX_ACTIVITY_CONTESTS_PER_USER = 10;
 
@@ -133,6 +134,27 @@ export function createAtCoderClient({
 
   function getProfileCacheKey(username) {
     return `au_user_profile_v1_${username.toLowerCase()}`;
+  }
+
+  function readLastFavOnly() {
+    if (!localStorageImpl) return null;
+    try {
+      const raw = localStorageImpl.getItem(LAST_FAV_ONLY_KEY);
+      if (raw === "true") return true;
+      if (raw === "false") return false;
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function writeLastFavOnly(value) {
+    if (!localStorageImpl || typeof value !== "boolean") return;
+    try {
+      localStorageImpl.setItem(LAST_FAV_ONLY_KEY, value ? "true" : "false");
+    } catch (_) {
+      // Ignore storage quota errors
+    }
   }
 
   function readTasksStatusCache(contestId) {
@@ -621,6 +643,8 @@ export function createAtCoderClient({
     writeContestUserUpsolveCache,
     readUpsolveActivity,
     recordUpsolveActivity,
+    readLastFavOnly,
+    writeLastFavOnly,
     readTasksStatusCache,
     writeTasksStatusCache,
     fetchContestOutOfContestSubmissions,

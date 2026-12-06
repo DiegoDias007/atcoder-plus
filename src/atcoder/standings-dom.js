@@ -79,18 +79,20 @@ export function isFavoritesOnlyActive(tbody, vueFavOnly) {
   }
 
   // Fallback 1: check Customize panel checkbox labeled Show favs only / Favorites Only / お気に入りのみ
-  const labels = document.querySelectorAll("#vue-standings label");
-  for (const label of labels) {
-    const text = (label.textContent || "").trim().toLowerCase();
-    if (
-      text.includes("show favs only") ||
-      text.includes("favs only") ||
-      text.includes("favorites only") ||
-      text.includes("fav only") ||
-      text.includes("お気に入りのみ")
-    ) {
-      const checkbox = label.querySelector('input[type="checkbox"]');
-      if (checkbox) return checkbox.checked;
+  if (typeof document !== "undefined") {
+    const labels = document.querySelectorAll("#vue-standings label");
+    for (const label of labels) {
+      const text = (label.textContent || "").trim().toLowerCase();
+      if (
+        text.includes("show favs only") ||
+        text.includes("favs only") ||
+        text.includes("favorites only") ||
+        text.includes("fav only") ||
+        text.includes("お気に入りのみ")
+      ) {
+        const checkbox = label.querySelector('input[type="checkbox"]');
+        if (checkbox) return checkbox.checked;
+      }
     }
   }
 

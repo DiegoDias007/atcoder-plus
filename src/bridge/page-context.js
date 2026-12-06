@@ -25,6 +25,7 @@ export function createPageContext(contestId, { readyTimeoutMs = 400 } = {}) {
     endTimeMs: null,
     favorites: [],
     vueFavOnly: null,
+    storedFavOnly: null,
   };
   let contextReceived = false;
   let contextWaitExpired = false;

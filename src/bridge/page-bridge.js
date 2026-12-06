@@ -67,6 +67,21 @@ function readVueFavOnly() {
   return null;
 }
 
+function readStoredFavOnly() {
+  try {
+    const raw = window.localStorage.getItem("favOnly");
+    if (raw === "true") return true;
+    if (raw === "false") return false;
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (typeof parsed === "boolean") return parsed;
+    }
+  } catch (_) {
+    // Ignore localStorage parse errors
+  }
+  return null;
+}
+
 function collectContext() {
   return {
     contestScreenName:
@@ -79,6 +94,7 @@ function collectContext() {
     endTimeMs: toTimestampMs(window.endTime),
     favorites: readFavorites(),
     vueFavOnly: readVueFavOnly(),
+    storedFavOnly: readStoredFavOnly(),
   };
 }
 

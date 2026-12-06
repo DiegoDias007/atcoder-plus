@@ -70,7 +70,11 @@ function mountStandingsFeatures({ contestId, isVirtualStandings }) {
     upsolveFeature.maybeStartLoad({ tbody, taskScreenNames });
   }
 
-  pageContext.onChange(() => observer.schedule());
+  pageContext.onChange(() => {
+    upsolveFeature.maybeStartLoad({ tbody: null, taskScreenNames });
+    observer.schedule();
+  });
+  upsolveFeature.maybeStartLoad({ tbody: null, taskScreenNames });
   observer.schedule();
 }
 

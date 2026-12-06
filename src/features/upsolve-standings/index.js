@@ -27,18 +27,28 @@ export function createUpsolveStandingsFeature({
   scheduleRender,
 }) {
   let upsolveRows = [];
-  let loading = false;
-  let hasFetchedThisPage = false;
-  let bypassCacheOnce = pageContext.isPageReload();
+  let activeLoads = 0;
+  let hasHarvestedTable = false;
+  let latestTaskScreenNames = [];
   const profileRequested = new Set();
+  const startedUsersThisPage = new Set();
   const userSubmissionsByKey = new Map();
 
   function getContestEndTimeMs() {
-    return pageContext.get().endTimeMs || parseContestEndTimeFromDom(document);
+    return (
+      pageContext.get().endTimeMs ||
+      (typeof document !== "undefined" ? parseContestEndTimeFromDom(document) : null)
+    );
   }
 
-  function rebuildUpsolveRows(endTimeMs, taskScreenNames) {
-    const allowedTasks = taskScreenNames.length > 0 ? new Set(taskScreenNames) : null;
+  function isEarlyFavOnlyExpected(ctx) {
+    if (typeof ctx.vueFavOnly === "boolean") return ctx.vueFavOnly;
+    if (typeof ctx.storedFavOnly === "boolean") return ctx.storedFavOnly;
+    return client.readLastFavOnly?.() === true;
+  }
+
+  function rebuildUpsolveRows(endTimeMs) {
+    const allowedTasks = latestTaskScreenNames.length > 0 ? new Set(latestTaskScreenNames) : null;
     const aggregated = [];
     for (const entry of userSubmissionsByKey.values()) {
       const item = aggregateUserUpsolves(
@@ -95,15 +105,28 @@ export function createUpsolveStandingsFeature({
   }
 
   function render({ tbody, totalCols, taskScreenNames }) {
+    hasHarvestedTable = true;
     removeUpsolveRows(tbody);
 
     const endTimeMs = getContestEndTimeMs();
+    if (taskScreenNames.length > 0 && latestTaskScreenNames.length === 0) {
+      latestTaskScreenNames = taskScreenNames;
+      if (endTimeMs && userSubmissionsByKey.size > 0) {
+        rebuildUpsolveRows(endTimeMs);
+      }
+    }
+
     const contestEnded = Boolean(endTimeMs && Date.now() > endTimeMs);
     const favOnly = isFavoritesOnlyActive(tbody, pageContext.get().vueFavOnly);
+    client.writeLastFavOnly?.(favOnly);
 
     if (isVirtualStandings || !contestEnded || !favOnly || upsolveRows.length === 0) {
       syncHiddenNonParticipantRows(tbody, new Set());
       return;
+    }
+
+    if (activeLoads === 0) {
+      hydrateMissingProfiles(upsolveRows, { allowNetwork: true });
     }
 
     const upsolvedUsers = new Set(upsolveRows.map((r) => r.username.toLowerCase()));
@@ -132,30 +155,50 @@ export function createUpsolveStandingsFeature({
     }
   }
 
-  async function maybeStartLoad({ tbody, taskScreenNames }) {
-    if (isVirtualStandings || hasFetchedThisPage || loading) return;
+  async function maybeStartLoad({ tbody = null, taskScreenNames = [] } = {}) {
+    if (isVirtualStandings) return;
     if (!pageContext.isReady()) return;
 
+    if (taskScreenNames.length > 0) {
+      latestTaskScreenNames = taskScreenNames;
+    }
+
     const ctx = pageContext.get();
-    if (!isFavoritesOnlyActive(tbody, ctx.vueFavOnly)) return;
+    let favOnly = false;
+    if (tbody) {
+      hasHarvestedTable = true;
+      favOnly = isFavoritesOnlyActive(tbody, ctx.vueFavOnly);
+      client.writeLastFavOnly?.(favOnly);
+    } else {
+      favOnly = isEarlyFavOnlyExpected(ctx);
+    }
+    if (!favOnly) return;
 
     const endTimeMs = getContestEndTimeMs();
     if (!endTimeMs || Date.now() <= endTimeMs) return;
 
-    const { participants, nonParticipants } = collectFavoriteUserGroups(tbody);
+    const { participants, nonParticipants } = tbody
+      ? collectFavoriteUserGroups(tbody)
+      : { participants: [], nonParticipants: [] };
     const targetUsers = buildTargetUsers(
       [...participants, ...ctx.favorites, ...nonParticipants],
       ctx.userScreenName
     );
-    if (targetUsers.length === 0) return;
+    const newTargetUsers = targetUsers.filter((u) => !startedUsersThisPage.has(u.toLowerCase()));
+    if (newTargetUsers.length === 0) {
+      if (hasHarvestedTable && activeLoads === 0 && upsolveRows.length > 0) {
+        hydrateMissingProfiles(upsolveRows, { allowNetwork: true });
+      }
+      return;
+    }
 
-    hasFetchedThisPage = true;
+    for (const u of newTargetUsers) {
+      startedUsersThisPage.add(u.toLowerCase());
+    }
 
-    const shouldBypassCache = bypassCacheOnce;
-    bypassCacheOnce = false;
-
-    const { entries } = client.readContestUserUpsolvesCache(contestId, targetUsers, {
-      forceStale: shouldBypassCache,
+    const forceStale = pageContext.isPageReload();
+    const { entries } = client.readContestUserUpsolvesCache(contestId, newTargetUsers, {
+      forceStale,
     });
 
     for (const [key, entry] of entries.entries()) {
@@ -169,13 +212,14 @@ export function createUpsolveStandingsFeature({
       }
     }
 
-    const uncachedOrStale = targetUsers.filter((u) => !entries.get(u.toLowerCase())?.isFresh);
+    const uncachedOrStale = newTargetUsers.filter((u) => !entries.get(u.toLowerCase())?.isFresh);
 
     if (entries.size > 0) {
-      rebuildUpsolveRows(endTimeMs, taskScreenNames);
+      rebuildUpsolveRows(endTimeMs);
       if (upsolveRows.length > 0) {
-        // Apply cached profiles immediately; only trigger network profile fetches now if no submissions need fetching
-        hydrateMissingProfiles(upsolveRows, { allowNetwork: uncachedOrStale.length === 0 });
+        hydrateMissingProfiles(upsolveRows, {
+          allowNetwork: hasHarvestedTable && uncachedOrStale.length === 0 && activeLoads === 0,
+        });
         scheduleRender();
       }
     }
@@ -191,7 +235,7 @@ export function createUpsolveStandingsFeature({
       activityStats: client.readUpsolveActivity(),
     });
 
-    loading = true;
+    activeLoads += 1;
 
     try {
       await client.fetchContestOutOfContestSubmissions(contestId, usersToFetch, endTimeMs, {
@@ -222,17 +266,17 @@ export function createUpsolveStandingsFeature({
             harvester.mergeUserMeta(username, { ratingClass: effectiveRatingClass });
           }
 
-          const allowedTasks = taskScreenNames.length > 0 ? new Set(taskScreenNames) : null;
+          const allowedTasks =
+            latestTaskScreenNames.length > 0 ? new Set(latestTaskScreenNames) : null;
           const item = aggregateUserUpsolves(username, mergedSubmissions, endTimeMs, allowedTasks);
           const isActive = Boolean(item?.hasAnyActivity);
           if (isActive) {
             client.recordUpsolveActivity(username, contestId, true);
           }
           if (isActive || activeBeforeFetch.has(key)) {
-            rebuildUpsolveRows(endTimeMs, taskScreenNames);
+            rebuildUpsolveRows(endTimeMs);
             if (isActive) {
               activeBeforeFetch.add(key);
-              // Only hydrate synchronously from localStorage while submission fetches are in flight
               hydrateMissingProfiles([item], { allowNetwork: false });
             } else {
               activeBeforeFetch.delete(key);
@@ -242,10 +286,12 @@ export function createUpsolveStandingsFeature({
         },
       });
 
-      rebuildUpsolveRows(endTimeMs, taskScreenNames);
+      rebuildUpsolveRows(endTimeMs);
     } finally {
-      loading = false;
-      hydrateMissingProfiles(upsolveRows, { allowNetwork: true });
+      activeLoads -= 1;
+      if (hasHarvestedTable && activeLoads === 0 && upsolveRows.length > 0) {
+        hydrateMissingProfiles(upsolveRows, { allowNetwork: true });
+      }
       scheduleRender();
     }
   }
