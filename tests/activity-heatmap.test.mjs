@@ -10,16 +10,14 @@ import {
 } from "../src/features/activity-heatmap/aggregate.js";
 import { resolveProfileUsername } from "../src/features/activity-heatmap/index.js";
 
-test("getActivityLevel buckets daily solve counts into 0..4 intensity levels", () => {
+test("getActivityLevel buckets daily solve counts into 0..3 intensity levels", () => {
   assert.equal(getActivityLevel(0), 0);
   assert.equal(getActivityLevel(-1), 0);
   assert.equal(getActivityLevel(1), 1);
   assert.equal(getActivityLevel(2), 2);
-  assert.equal(getActivityLevel(3), 2);
+  assert.equal(getActivityLevel(3), 3);
   assert.equal(getActivityLevel(4), 3);
-  assert.equal(getActivityLevel(6), 3);
-  assert.equal(getActivityLevel(7), 4);
-  assert.equal(getActivityLevel(20), 4);
+  assert.equal(getActivityLevel(20), 3);
 });
 
 test("buildHeatmapGrid aligns weeks Sun..Sat, computes levels, and marks future days", () => {

@@ -142,16 +142,11 @@
 }
 
 .au-activity-level-2 {
-  fill: #40c463;
-  background-color: #40c463;
-}
-
-.au-activity-level-3 {
   fill: #30a14e;
   background-color: #30a14e;
 }
 
-.au-activity-level-4 {
+.au-activity-level-3 {
   fill: #216e39;
   background-color: #216e39;
 }
@@ -175,33 +170,9 @@
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
 }
 
-.au-activity-legend-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: 8px;
-  min-height: 18px;
-}
-
 .au-activity-error {
+  margin-top: 8px;
   font-size: 12px;
-}
-
-.au-activity-legend {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin-left: auto;
-  font-size: 11px;
-}
-
-.au-activity-swatch {
-  display: inline-block;
-  width: 11px;
-  height: 11px;
-  border-radius: 2px;
-  border: 1px solid rgba(27, 31, 35, 0.08);
 }
 
 .au-activity-stats {

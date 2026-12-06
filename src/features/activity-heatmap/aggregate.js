@@ -41,14 +41,13 @@ export function getSelectableYears(nowDate = new Date()) {
 }
 
 /**
- * Map a daily unique solved count to a 5-level heatmap intensity bucket (0..4).
+ * Map a daily unique solved count to a 4-level heatmap intensity bucket (0..3).
  */
 export function getActivityLevel(count) {
   if (!Number.isFinite(count) || count <= 0) return 0;
   if (count === 1) return 1;
-  if (count <= 3) return 2;
-  if (count <= 6) return 3;
-  return 4;
+  if (count === 2) return 2;
+  return 3;
 }
 
 /**

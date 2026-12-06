@@ -14,8 +14,6 @@ const DAY_LABELS = [
   { row: 5, text: "Fri" },
 ];
 
-const LEGEND_TITLES = ["0 problems", "1 problem", "2-3 problems", "4-6 problems", "7+ problems"];
-
 function createSvgElement(tag, attrs = {}) {
   const el = document.createElementNS(SVG_NS, tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -129,32 +127,9 @@ export function createActivityHeatmapView({ onYearChange, onRefresh, nowDate = n
 
   graphWrap.append(svgContainer, tooltip);
 
-  const legendRow = document.createElement("div");
-  legendRow.className = "au-activity-legend-row";
-
-  const errorBanner = document.createElement("span");
+  const errorBanner = document.createElement("div");
   errorBanner.className = "au-activity-error text-danger";
   errorBanner.hidden = true;
-
-  const legend = document.createElement("div");
-  legend.className = "au-activity-legend text-muted";
-
-  const lessLabel = document.createElement("span");
-  lessLabel.textContent = "Less";
-  legend.appendChild(lessLabel);
-
-  for (let level = 0; level <= 4; level++) {
-    const swatch = document.createElement("span");
-    swatch.className = `au-activity-swatch au-activity-level-${level}`;
-    swatch.title = LEGEND_TITLES[level];
-    legend.appendChild(swatch);
-  }
-
-  const moreLabel = document.createElement("span");
-  moreLabel.textContent = "More";
-  legend.appendChild(moreLabel);
-
-  legendRow.append(errorBanner, legend);
 
   const statsGrid = document.createElement("div");
   statsGrid.className = "au-activity-stats";
@@ -180,7 +155,7 @@ export function createActivityHeatmapView({ onYearChange, onRefresh, nowDate = n
 
   statsGrid.append(allTimeStat.item, periodStat.item, lastMonthStat.item);
 
-  panelBody.append(graphWrap, legendRow, statsGrid);
+  panelBody.append(graphWrap, errorBanner, statsGrid);
   panel.appendChild(panelBody);
   root.append(headingRow, panel);
 
