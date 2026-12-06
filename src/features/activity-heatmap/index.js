@@ -28,12 +28,25 @@ export function resolveProfileUsername(doc, urlHandle) {
 }
 
 /**
- * Find the main right-hand column (`.col-md-9`) on an AtCoder user profile page.
+ * Find or create a full-width column (`.col-sm-12.au-profile-full-width`) inside
+ * the main profile `.row` so profile widgets span the full container width below
+ * the `.col-md-3` / `.col-md-9` columns.
  */
 export function findProfileMountTarget(doc = document) {
   const container = doc?.getElementById?.("main-container") || doc;
   if (!container?.querySelector) return null;
-  return container.querySelector(".col-md-9") || container.querySelector(".row");
+
+  const existing = container.querySelector(".au-profile-full-width");
+  if (existing) return existing;
+
+  const profileRow =
+    container.querySelector(".col-md-9")?.closest?.(".row") || container.querySelector(".row");
+  if (!profileRow) return container.querySelector(".col-md-9");
+
+  const fullWidthCol = doc.createElement("div");
+  fullWidthCol.className = "col-sm-12 au-profile-full-width";
+  profileRow.appendChild(fullWidthCol);
+  return fullWidthCol;
 }
 
 /**
