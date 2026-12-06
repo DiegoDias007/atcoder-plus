@@ -1,0 +1,171 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const Parser = require("../src/parser.js");
+const Logic = require("../src/logic.js");
+
+test("parseAtCoderTimestamp parses JST and ISO formats accurately", () => {
+  const jst = Parser.parseAtCoderTimestamp("2026-04-12 22:45:10+0900");
+  assert.equal(jst, Date.parse("2026-04-12T22:45:10+09:00"));
+
+  const colonOffset = Parser.parseAtCoderTimestamp("2026-04-12 22:45:10+09:00");
+  assert.equal(colonOffset, jst);
+
+  assert.equal(Parser.parseAtCoderTimestamp(""), null);
+  assert.equal(Parser.parseAtCoderTimestamp("not-a-date"), null);
+});
+
+test("extractTaskScreenName pulls task ID from AtCoder task URLs", () => {
+  assert.equal(
+    Parser.extractTaskScreenName("/contests/abc400/tasks/abc400_d"),
+    "abc400_d"
+  );
+  assert.equal(
+    Parser.extractTaskScreenName("https://atcoder.jp/contests/arc180/tasks/arc180_a?lang=en"),
+    "arc180_a"
+  );
+  assert.equal(Parser.extractTaskScreenName("/contests/abc400/standings"), null);
+});
+
+test("buildTargetUsers deduplicates case-insensitively and puts current user first", () => {
+  const users = Logic.buildTargetUsers(
+    ["friend3", "diegodias007", "friend4", "FRIEND3", "  "],
+    "DiegoDias007"
+  );
+  assert.deepEqual(users, ["DiegoDias007", "friend3", "friend4"]);
+});
+
+test("aggregateUserUpsolves filters strictly after endTime and computes scores and wrong counts", () => {
+  const endTimeMs = Date.parse("2026-04-12T22:40:00+09:00");
+  const submissions = [
+    // In-contest AC on A (should be ignored)
+    {
+      timestampMs: Date.parse("2026-04-12T21:05:00+09:00"),
+      taskScreenName: "abc400_a",
+      score: 100,
+      status: "AC",
+      submissionUrl: "/contests/abc400/submissions/1",
+    },
+    // Out-of-contest CE on D (should not count as wrong attempt)
+    {
+      timestampMs: Date.parse("2026-04-12T22:45:00+09:00"),
+      taskScreenName: "abc400_d",
+      score: 0,
+      status: "CE",
+      submissionUrl: "/contests/abc400/submissions/2",
+    },
+    // Out-of-contest WA on D before AC
+    {
+      timestampMs: Date.parse("2026-04-12T22:50:00+09:00"),
+      taskScreenName: "abc400_d",
+      score: 0,
+      status: "WA",
+      submissionUrl: "/contests/abc400/submissions/3",
+    },
+    // Out-of-contest TLE on D before AC
+    {
+      timestampMs: Date.parse("2026-04-12T22:55:00+09:00"),
+      taskScreenName: "abc400_d",
+      score: 0,
+      status: "TLE",
+      submissionUrl: "/contests/abc400/submissions/4",
+    },
+    // Out-of-contest AC on D
+    {
+      timestampMs: Date.parse("2026-04-12T23:00:00+09:00"),
+      taskScreenName: "abc400_d",
+      score: 400,
+      status: "AC",
+      submissionUrl: "/contests/abc400/submissions/5",
+    },
+    // Out-of-contest WA on D AFTER AC (should not add to wrongBeforeAc)
+    {
+      timestampMs: Date.parse("2026-04-12T23:10:00+09:00"),
+      taskScreenName: "abc400_d",
+      score: 0,
+      status: "WA",
+      submissionUrl: "/contests/abc400/submissions/6",
+    },
+    // Out-of-contest WA on E without AC
+    {
+      timestampMs: Date.parse("2026-04-12T23:15:00+09:00"),
+      taskScreenName: "abc400_e",
+      score: 0,
+      status: "RE",
+      submissionUrl: "/contests/abc400/submissions/7",
+    },
+  ];
+
+  const allowed = new Set(["abc400_a", "abc400_d", "abc400_e"]);
+  const agg = Logic.aggregateUserUpsolves("friend6", submissions, endTimeMs, allowed);
+
+  assert.equal(agg.username, "friend6");
+  assert.equal(agg.hasAnyActivity, true);
+  assert.equal(agg.totalScore, 400);
+  assert.equal(agg.solvedCount, 1);
+  assert.equal(agg.totalWrong, 3); // 2 before AC on D + 1 on E
+  assert.equal(agg.taskResults["abc400_a"], undefined);
+  assert.deepEqual(agg.taskResults["abc400_d"], {
+    accepted: true,
+    score: 400,
+    wrongCount: 2,
+    submissionUrl: "/contests/abc400/submissions/5",
+  });
+  assert.deepEqual(agg.taskResults["abc400_e"], {
+    accepted: false,
+    score: 0,
+    wrongCount: 1,
+    submissionUrl: "/contests/abc400/submissions/7",
+  });
+});
+
+test("aggregateUserUpsolves returns hasAnyActivity=false when only CE or in-contest submissions exist", () => {
+  const endTimeMs = Date.parse("2026-04-12T22:40:00+09:00");
+  const submissions = [
+    {
+      timestampMs: Date.parse("2026-04-12T22:00:00+09:00"),
+      taskScreenName: "abc400_a",
+      score: 100,
+      status: "AC",
+    },
+    {
+      timestampMs: Date.parse("2026-04-12T22:50:00+09:00"),
+      taskScreenName: "abc400_b",
+      score: 0,
+      status: "CE",
+    },
+  ];
+
+  const agg = Logic.aggregateUserUpsolves("friend5", submissions, endTimeMs, null);
+  assert.equal(agg.hasAnyActivity, false);
+  assert.equal(agg.totalScore, 0);
+  assert.equal(agg.solvedCount, 0);
+});
+
+test("sortUpsolveRows orders by totalScore desc, solvedCount desc, totalWrong asc, username asc", () => {
+  const sorted = Logic.sortUpsolveRows([
+    { username: "friend6", totalScore: 0, solvedCount: 0, totalWrong: 1 },
+    { username: "friend7", totalScore: 600, solvedCount: 3, totalWrong: 2 },
+    { username: "alice", totalScore: 600, solvedCount: 3, totalWrong: 0 },
+    { username: "bob", totalScore: 600, solvedCount: 2, totalWrong: 0 },
+  ]);
+
+  assert.deepEqual(
+    sorted.map((r) => r.username),
+    ["alice", "friend7", "bob", "friend6"]
+  );
+});
+
+test("getRatingColorClass maps AtCoder rating tiers correctly", () => {
+  assert.equal(Logic.getRatingColorClass(0), "user-unrated");
+  assert.equal(Logic.getRatingColorClass(399), "user-gray");
+  assert.equal(Logic.getRatingColorClass(799), "user-brown");
+  assert.equal(Logic.getRatingColorClass(1199), "user-green");
+  assert.equal(Logic.getRatingColorClass(1599), "user-cyan");
+  assert.equal(Logic.getRatingColorClass(1999), "user-blue");
+  assert.equal(Logic.getRatingColorClass(2399), "user-yellow");
+  assert.equal(Logic.getRatingColorClass(2799), "user-orange");
+  assert.equal(Logic.getRatingColorClass(2800), "user-red");
+});

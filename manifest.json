@@ -1,0 +1,37 @@
+{
+  "manifest_version": 3,
+  "name": "AtCoder Plus",
+  "version": "1.0.0",
+  "description": "Quality-of-life enhancements for AtCoder, including a Solved count column and a Codeforces-style upsolved/out-of-contest friends section in contest standings.",
+  "permissions": [],
+  "host_permissions": [
+    "https://atcoder.jp/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://atcoder.jp/contests/*/standings*"
+      ],
+      "js": [
+        "src/page-bridge.js"
+      ],
+      "run_at": "document_idle",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://atcoder.jp/contests/*/standings*"
+      ],
+      "js": [
+        "src/parser.js",
+        "src/logic.js",
+        "src/content.js"
+      ],
+      "css": [
+        "src/styles.css"
+      ],
+      "run_at": "document_idle",
+      "world": "ISOLATED"
+    }
+  ]
+}
