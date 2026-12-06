@@ -1,14 +1,20 @@
 const API_BASE = "https://kenkoooo.com/atcoder/atcoder-api/v3";
+const PROBLEM_MODELS_URL = "https://kenkoooo.com/atcoder/resources/problem-models.json";
 const ACTIVITY_CACHE_PREFIX = "au_activity_v1_";
 const ACTIVITY_CACHE_INDEX_KEY = "au_activity_index_v1";
+const SOLVED_CACHE_PREFIX = "au_solved_problems_v1_";
+const SOLVED_CACHE_INDEX_KEY = "au_solved_problems_index_v1";
+const PROBLEM_MODELS_CACHE_KEY = "au_problem_models_v1";
 
 export const DEFAULT_ACTIVITY_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
+export const DEFAULT_MODELS_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_MAX_CACHED_USERS = 40;
 const DEFAULT_PAGE_DELAY_MS = 500;
 const DEFAULT_MAX_RETRIES = 2;
 const DEFAULT_BASE_BACKOFF_MS = 800;
 const MAX_RETRY_AFTER_MS = 5000;
 const MAX_PAGES_PER_GAP = 30;
+const MAX_ALL_TIME_PAGES = 200;
 const SUBMISSIONS_PAGE_SIZE = 500;
 const CRAWL_LAG_BUFFER_SEC = 10 * 60;
 
@@ -185,13 +191,17 @@ export function createProblemsClient({
   toDateKey = epochSecondToLocalDateKey,
   getTimezoneOffset = () => new Date().getTimezoneOffset(),
   cacheTtlMs = DEFAULT_ACTIVITY_CACHE_TTL_MS,
+  modelsCacheTtlMs = DEFAULT_MODELS_CACHE_TTL_MS,
   maxCachedUsers = DEFAULT_MAX_CACHED_USERS,
   pageDelayMs = DEFAULT_PAGE_DELAY_MS,
   maxRetries = DEFAULT_MAX_RETRIES,
   baseBackoffMs = DEFAULT_BASE_BACKOFF_MS,
   maxPagesPerGap = MAX_PAGES_PER_GAP,
+  maxAllTimePages = MAX_ALL_TIME_PAGES,
 } = {}) {
   const memoryCache = new Map();
+  const solvedMemoryCache = new Map();
+  let modelsMemoryCache = null;
 
   function getUserKey(username) {
     return `${ACTIVITY_CACHE_PREFIX}${username.toLowerCase()}`;
@@ -564,8 +574,323 @@ export function createProblemsClient({
     };
   }
 
+  function getSolvedUserKey(username) {
+    return `${SOLVED_CACHE_PREFIX}${username.toLowerCase()}`;
+  }
+
+  function readSolvedCacheIndex() {
+    if (!localStorageImpl) return [];
+    try {
+      const raw = localStorageImpl.getItem(SOLVED_CACHE_INDEX_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((u) => typeof u === "string") : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function writeSolvedCacheIndex(index) {
+    if (!localStorageImpl) return;
+    try {
+      localStorageImpl.setItem(SOLVED_CACHE_INDEX_KEY, JSON.stringify(index));
+    } catch (_) {
+      // Ignore storage quota errors
+    }
+  }
+
+  function evictOldestSolvedUser(excludeLower) {
+    if (!localStorageImpl) return false;
+    const index = readSolvedCacheIndex();
+    const targetIdx = index.findIndex((u) => u !== excludeLower);
+    if (targetIdx === -1) return false;
+    const [evicted] = index.splice(targetIdx, 1);
+    solvedMemoryCache.delete(evicted);
+    try {
+      localStorageImpl.removeItem?.(getSolvedUserKey(evicted));
+    } catch (_) {
+      // Ignore storage errors
+    }
+    writeSolvedCacheIndex(index);
+    return true;
+  }
+
+  function touchSolvedUserInLru(lower) {
+    if (!localStorageImpl) return;
+    const index = readSolvedCacheIndex().filter((u) => u !== lower);
+    index.push(lower);
+    while (index.length > maxCachedUsers) {
+      const evicted = index.shift();
+      solvedMemoryCache.delete(evicted);
+      try {
+        localStorageImpl.removeItem?.(getSolvedUserKey(evicted));
+      } catch (_) {
+        // Ignore storage errors
+      }
+    }
+    writeSolvedCacheIndex(index);
+  }
+
+  function readCachedSolvedProblems(username) {
+    const lower = username.toLowerCase();
+    if (solvedMemoryCache.has(lower)) {
+      const mem = solvedMemoryCache.get(lower);
+      return {
+        ...mem,
+        problemIds: [...mem.problemIds],
+      };
+    }
+
+    if (!localStorageImpl) return null;
+    try {
+      const raw = localStorageImpl.getItem(getSolvedUserKey(username));
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.problemIds)) {
+        return null;
+      }
+      const record = {
+        username: parsed.username || username,
+        savedAt: typeof parsed.savedAt === "number" ? parsed.savedAt : 0,
+        lastEpochSecond: typeof parsed.lastEpochSecond === "number" ? parsed.lastEpochSecond : 0,
+        complete: Boolean(parsed.complete),
+        problemIds: parsed.problemIds.filter((id) => typeof id === "string" && id.length > 0),
+      };
+      solvedMemoryCache.set(lower, record);
+      return {
+        ...record,
+        problemIds: [...record.problemIds],
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function persistSolvedProblemsRecord(username, record) {
+    const lower = username.toLowerCase();
+    const normalized = {
+      username: record.username || username,
+      savedAt: record.savedAt || 0,
+      lastEpochSecond: record.lastEpochSecond || 0,
+      complete: Boolean(record.complete),
+      problemIds: Array.from(new Set(record.problemIds || [])),
+    };
+
+    solvedMemoryCache.set(lower, normalized);
+    if (!localStorageImpl) return normalized;
+
+    const key = getSolvedUserKey(username);
+    const payload = JSON.stringify(normalized);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        localStorageImpl.setItem(key, payload);
+        touchSolvedUserInLru(lower);
+        return normalized;
+      } catch (_) {
+        if (!evictOldestSolvedUser(lower)) {
+          return normalized;
+        }
+      }
+    }
+    return normalized;
+  }
+
+  function readCachedProblemModels() {
+    if (modelsMemoryCache) {
+      return {
+        savedAt: modelsMemoryCache.savedAt,
+        difficulties: { ...modelsMemoryCache.difficulties },
+      };
+    }
+
+    if (!localStorageImpl) return null;
+    try {
+      const raw = localStorageImpl.getItem(PROBLEM_MODELS_CACHE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (
+        !parsed ||
+        typeof parsed !== "object" ||
+        !parsed.difficulties ||
+        typeof parsed.difficulties !== "object"
+      ) {
+        return null;
+      }
+      const record = {
+        savedAt: typeof parsed.savedAt === "number" ? parsed.savedAt : 0,
+        difficulties: { ...parsed.difficulties },
+      };
+      modelsMemoryCache = record;
+      return {
+        savedAt: record.savedAt,
+        difficulties: { ...record.difficulties },
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function persistProblemModels(difficulties, savedAt) {
+    const record = { savedAt, difficulties: { ...difficulties } };
+    modelsMemoryCache = record;
+    if (!localStorageImpl) return record;
+    try {
+      localStorageImpl.setItem(PROBLEM_MODELS_CACHE_KEY, JSON.stringify(record));
+    } catch (_) {
+      // Ignore storage quota errors
+    }
+    return record;
+  }
+
+  /**
+   * Fetch and cache Kenkoooo's `problem-models.json` as a compact `{ [problemId]: difficulty }` map.
+   */
+  async function ensureProblemModelsLoaded({ forceRefresh = false, signal } = {}) {
+    const nowMs = nowImpl();
+    const cached = readCachedProblemModels();
+    const isFresh =
+      !forceRefresh &&
+      cached != null &&
+      cached.savedAt > 0 &&
+      nowMs - cached.savedAt <= modelsCacheTtlMs;
+
+    if (isFresh) {
+      return { ok: true, difficulties: cached.difficulties, fromCache: true };
+    }
+
+    const resp = await fetchJsonWithRetry(PROBLEM_MODELS_URL, { signal });
+    if (!resp?.ok || !resp.data || typeof resp.data !== "object") {
+      if (cached) {
+        return { ok: false, difficulties: cached.difficulties, fromCache: true };
+      }
+      return { ok: false, difficulties: {}, fromCache: false };
+    }
+
+    const difficulties = {};
+    for (const [problemId, model] of Object.entries(resp.data)) {
+      if (model && typeof model.difficulty === "number" && Number.isFinite(model.difficulty)) {
+        difficulties[problemId] = model.difficulty;
+      }
+    }
+
+    persistProblemModels(difficulties, nowMs);
+    return { ok: true, difficulties, fromCache: false };
+  }
+
+  /**
+   * Paginate and cache the user's all-time unique accepted `problem_id` set.
+   * Subsequent refreshes resume incrementally from `lastEpochSecond - CRAWL_LAG_BUFFER_SEC`.
+   */
+  async function ensureAllTimeSolvedProblemsLoaded(
+    username,
+    { forceRefresh = false, signal, onFetchStart, onProgress } = {}
+  ) {
+    const nowMs = nowImpl();
+    const existing = readCachedSolvedProblems(username);
+    const record = existing
+      ? existing
+      : {
+          username,
+          savedAt: 0,
+          lastEpochSecond: 0,
+          complete: false,
+          problemIds: [],
+        };
+
+    const isFresh =
+      !forceRefresh &&
+      record.complete &&
+      record.savedAt > 0 &&
+      nowMs - record.savedAt <= cacheTtlMs;
+
+    if (isFresh) {
+      return { ok: true, record, fetchedRequests: 0, fromCache: true };
+    }
+
+    onFetchStart?.();
+
+    const solvedSet = new Set(record.problemIds);
+    let cursor =
+      record.lastEpochSecond > 0 ? Math.max(0, record.lastEpochSecond - CRAWL_LAG_BUFFER_SEC) : 0;
+    let pagesFetched = 0;
+    let fetchedRequests = 0;
+    let hadError = false;
+    let reachedEnd = false;
+
+    while (pagesFetched < maxAllTimePages) {
+      if (pagesFetched > 0 && pageDelayMs > 0) {
+        await sleepImpl(pageDelayMs, signal);
+      }
+      if (signal?.aborted) {
+        throw new DOMException("Aborted", "AbortError");
+      }
+
+      const url = `${API_BASE}/user/submissions?user=${encodeURIComponent(username)}&from_second=${cursor}`;
+      fetchedRequests += 1;
+      pagesFetched += 1;
+
+      const resp = await fetchJsonWithRetry(url, { signal });
+      if (!resp?.ok || !Array.isArray(resp.data)) {
+        hadError = true;
+        break;
+      }
+
+      const batch = resp.data;
+      if (batch.length === 0) {
+        reachedEnd = true;
+        break;
+      }
+
+      let maxEpochInBatch = record.lastEpochSecond;
+      for (const sub of batch) {
+        if (!sub) continue;
+        if (typeof sub.epoch_second === "number" && Number.isFinite(sub.epoch_second)) {
+          if (sub.epoch_second > maxEpochInBatch) {
+            maxEpochInBatch = sub.epoch_second;
+          }
+        }
+        if (sub.result === "AC" && typeof sub.problem_id === "string" && sub.problem_id) {
+          solvedSet.add(sub.problem_id);
+        }
+      }
+
+      record.lastEpochSecond = maxEpochInBatch;
+      record.problemIds = Array.from(solvedSet);
+
+      const lastSub = batch[batch.length - 1];
+      const lastEpoch = typeof lastSub?.epoch_second === "number" ? lastSub.epoch_second : null;
+
+      if (lastEpoch == null || batch.length < SUBMISSIONS_PAGE_SIZE) {
+        reachedEnd = true;
+        break;
+      }
+
+      persistSolvedProblemsRecord(username, record);
+      onProgress?.(record);
+
+      cursor = lastEpoch > cursor ? lastEpoch : lastEpoch + 1;
+    }
+
+    if (reachedEnd && !hadError) {
+      record.complete = true;
+      record.savedAt = nowImpl();
+    }
+
+    const saved = persistSolvedProblemsRecord(username, record);
+    return {
+      ok: !hadError,
+      record: saved,
+      fetchedRequests,
+      fromCache: false,
+    };
+  }
+
   return {
     readCachedActivity,
     ensureRangeLoaded,
+    readCachedProblemModels,
+    ensureProblemModelsLoaded,
+    readCachedSolvedProblems,
+    ensureAllTimeSolvedProblemsLoaded,
   };
 }

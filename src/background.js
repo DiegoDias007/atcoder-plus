@@ -1,7 +1,10 @@
-const ALLOWED_API_PREFIX = "https://kenkoooo.com/atcoder/atcoder-api/v3/";
+const ALLOWED_API_PREFIXES = [
+  "https://kenkoooo.com/atcoder/atcoder-api/v3/",
+  "https://kenkoooo.com/atcoder/resources/problem-models.json",
+];
 
 function isAllowedApiUrl(url) {
-  return typeof url === "string" && url.startsWith(ALLOWED_API_PREFIX);
+  return typeof url === "string" && ALLOWED_API_PREFIXES.some((prefix) => url.startsWith(prefix));
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
