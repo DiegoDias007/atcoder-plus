@@ -209,7 +209,6 @@ export function buildUpsolveUserRow(
 
       if (res.accepted) {
         const link = document.createElement("a");
-        link.className = "au-cell-link";
         link.href =
           res.submissionUrl ||
           `/contests/${encodeURIComponent(contestId)}/submissions?f.Task=${encodeURIComponent(taskScreenName)}&f.User=${encodeURIComponent(row.username)}`;
