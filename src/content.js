@@ -2,7 +2,6 @@ import * as Logic from "./logic.js";
 import * as Parser from "./parser.js";
 
 function init() {
-
   const BRIDGE_SOURCE = "atcoder-upsolve-bridge";
   const CONTENT_SOURCE = "atcoder-upsolve-content";
   const CACHE_TTL_MS = 5 * 60 * 1000;
@@ -41,10 +40,7 @@ function init() {
   }
 
   function requestBridgeContext() {
-    window.postMessage(
-      { source: CONTENT_SOURCE, type: "REQUEST_CONTEXT" },
-      window.location.origin
-    );
+    window.postMessage({ source: CONTENT_SOURCE, type: "REQUEST_CONTEXT" }, window.location.origin);
   }
 
   function getStandingsTable() {
@@ -231,7 +227,9 @@ function init() {
   function syncFooterRowSolvedCell(row, scoreIndex) {
     if (row.querySelector('td[data-au-col="solved"]')) return;
 
-    const cells = Array.from(row.children).filter((el) => el.tagName === "TD" || el.tagName === "TH");
+    const cells = Array.from(row.children).filter(
+      (el) => el.tagName === "TD" || el.tagName === "TH"
+    );
     let visualCol = 0;
     for (const cell of cells) {
       const span = cell.colSpan || 1;
@@ -348,9 +346,8 @@ function init() {
           if (targetSet.size > 0 && !targetSet.has(key)) continue;
 
           const prev = state.userMeta.get(key) || {};
-          const rating = typeof entry.Rating === "number" && entry.Rating > 0
-            ? entry.Rating
-            : entry.OldRating;
+          const rating =
+            typeof entry.Rating === "number" && entry.Rating > 0 ? entry.Rating : entry.OldRating;
           const flagSrc = entry.Country
             ? `//img.atcoder.jp/assets/flag/${entry.Country}.png`
             : prev.flagSrc || null;
@@ -377,7 +374,10 @@ function init() {
       if (!raw) return null;
       const parsed = JSON.parse(raw);
       if (!parsed || Date.now() - parsed.savedAt > CACHE_TTL_MS) return null;
-      const expectedKey = [...targetUsers].map((u) => u.toLowerCase()).sort().join(",");
+      const expectedKey = [...targetUsers]
+        .map((u) => u.toLowerCase())
+        .sort()
+        .join(",");
       if (parsed.usersKey !== expectedKey) return null;
       return parsed.rows;
     } catch (_) {
@@ -387,7 +387,10 @@ function init() {
 
   function writeCache(targetUsers, rows) {
     try {
-      const usersKey = [...targetUsers].map((u) => u.toLowerCase()).sort().join(",");
+      const usersKey = [...targetUsers]
+        .map((u) => u.toLowerCase())
+        .sort()
+        .join(",");
       sessionStorage.setItem(
         getCacheKey(),
         JSON.stringify({ savedAt: Date.now(), usersKey, rows })
@@ -439,8 +442,7 @@ function init() {
   }
 
   async function loadUpsolveData(forceRefresh = false) {
-    const endTimeMs =
-      state.context.endTimeMs || Parser.parseContestEndTimeFromDom(document);
+    const endTimeMs = state.context.endTimeMs || Parser.parseContestEndTimeFromDom(document);
     if (!endTimeMs || Date.now() <= endTimeMs) {
       // Contest has not ended yet
       return;
@@ -454,7 +456,7 @@ function init() {
         const userLink = row.querySelector('a[href^="/users/"]');
         const name = userLink
           ? (userLink.textContent || "").trim()
-          : (row.children[1] && row.children[1].textContent || "").trim();
+          : (row.children[1]?.textContent || "").trim();
         if (name && name !== "-") domFavUsers.push(name);
       }
     }
@@ -465,7 +467,10 @@ function init() {
     );
     if (targetUsers.length === 0) return;
 
-    const loadKey = `${contestId}:${targetUsers.map((u) => u.toLowerCase()).sort().join(",")}`;
+    const loadKey = `${contestId}:${targetUsers
+      .map((u) => u.toLowerCase())
+      .sort()
+      .join(",")}`;
     if (!forceRefresh && (state.loading || state.loadedKey === loadKey)) {
       return;
     }
@@ -490,8 +495,7 @@ function init() {
 
     await fetchStandingsJsonMeta();
 
-    const allowedTasks =
-      state.taskScreenNames.length > 0 ? new Set(state.taskScreenNames) : null;
+    const allowedTasks = state.taskScreenNames.length > 0 ? new Set(state.taskScreenNames) : null;
     const aggregated = [];
     let completed = 0;
 
@@ -514,7 +518,7 @@ function init() {
         );
 
         for (const item of batchResults) {
-          if (item && item.hasAnyActivity) {
+          if (item?.hasAnyActivity) {
             aggregated.push(item);
           }
         }
@@ -623,7 +627,7 @@ function init() {
     userTd.className = "standings-username";
     const meta = state.userMeta.get(row.username.toLowerCase());
 
-    if (meta && meta.flagSrc) {
+    if (meta?.flagSrc) {
       const img = document.createElement("img");
       img.className = "au-flag";
       img.src = meta.flagSrc;
@@ -641,8 +645,8 @@ function init() {
     userLink.className = "username";
     userLink.href = `/users/${encodeURIComponent(row.username)}`;
     const userSpan = document.createElement("span");
-    userSpan.className = (meta && meta.ratingClass) || "user-unrated";
-    userSpan.textContent = (meta && meta.displayName) || row.username;
+    userSpan.className = meta?.ratingClass || "user-unrated";
+    userSpan.textContent = meta?.displayName || row.username;
     userLink.appendChild(userSpan);
     userTd.appendChild(userLink);
     tr.appendChild(userTd);
@@ -742,8 +746,7 @@ function init() {
       harvestUserMetaFromDom(tbody);
       removeUpsolveRows(tbody);
 
-      const endTimeMs =
-        state.context.endTimeMs || Parser.parseContestEndTimeFromDom(document);
+      const endTimeMs = state.context.endTimeMs || Parser.parseContestEndTimeFromDom(document);
       const contestEnded = Boolean(endTimeMs && Date.now() > endTimeMs);
       const favOnly = isFavoritesOnlyActive(tbody);
 

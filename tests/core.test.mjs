@@ -15,10 +15,7 @@ test("parseAtCoderTimestamp parses JST and ISO formats accurately", () => {
 });
 
 test("extractTaskScreenName pulls task ID from AtCoder task URLs", () => {
-  assert.equal(
-    Parser.extractTaskScreenName("/contests/abc400/tasks/abc400_d"),
-    "abc400_d"
-  );
+  assert.equal(Parser.extractTaskScreenName("/contests/abc400/tasks/abc400_d"), "abc400_d");
   assert.equal(
     Parser.extractTaskScreenName("https://atcoder.jp/contests/arc180/tasks/arc180_a?lang=en"),
     "arc180_a"
@@ -103,14 +100,14 @@ test("aggregateUserUpsolves filters strictly after endTime and computes scores a
   assert.equal(agg.totalScore, 400);
   assert.equal(agg.solvedCount, 1);
   assert.equal(agg.totalWrong, 3); // 2 before AC on D + 1 on E
-  assert.equal(agg.taskResults["abc400_a"], undefined);
-  assert.deepEqual(agg.taskResults["abc400_d"], {
+  assert.equal(agg.taskResults.abc400_a, undefined);
+  assert.deepEqual(agg.taskResults.abc400_d, {
     accepted: true,
     score: 400,
     wrongCount: 2,
     submissionUrl: "/contests/abc400/submissions/5",
   });
-  assert.deepEqual(agg.taskResults["abc400_e"], {
+  assert.deepEqual(agg.taskResults.abc400_e, {
     accepted: false,
     score: 0,
     wrongCount: 1,
