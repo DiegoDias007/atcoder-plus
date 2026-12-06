@@ -5,6 +5,7 @@ function init() {
   const BRIDGE_SOURCE = "atcoder-upsolve-bridge";
   const CONTENT_SOURCE = "atcoder-upsolve-content";
   const CACHE_TTL_MS = 5 * 60 * 1000;
+  const PROFILE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
   const MAX_CONCURRENCY = 6;
   const RATE_LIMIT_BACKOFF_MS = 600;
   const MAX_PAGES_PER_USER = 5;
@@ -36,8 +37,10 @@ function init() {
       favorites: [],
       vueFavOnly: null,
     },
-    userMeta: new Map(), // lowercase username -> { ratingClass, flagSrc, prefixNodes, displayName }
+    userMeta: new Map(), // lowercase username -> { ratingClass, flagSrc, iconSrc, prefixNodes, displayName }
+    profileRequested: new Set(), // lowercase usernames whose /users/<name> profile was already requested this visit
     selfRowClasses: [], // native highlight class(es) harvested from the logged-in user's row
+    nativeSearchIconNode: null, // cloned native AtCoder magnifying glass icon element if present
     dashTemplates: {
       result: null, // { className, innerNode } harvested from a native unattempted task cell
       rank: null, // { className, innerNode } harvested from a native non-participant rank cell
@@ -419,6 +422,14 @@ function init() {
         }
       }
 
+      if (!state.nativeSearchIconNode && !isNonParticipantRow(row) && !isSummaryRow(row)) {
+        const subLink = row.querySelector('a[href*="/submissions"][href*="f.User="]');
+        const iconEl = subLink?.firstElementChild;
+        if (iconEl) {
+          state.nativeSearchIconNode = iconEl.cloneNode(true);
+        }
+      }
+
       const userLink = row.querySelector('a[href^="/users/"]');
       if (!userLink) continue;
       const username = (userLink.textContent || "").trim();
@@ -432,22 +443,117 @@ function init() {
         }
       }
 
+      const isNonParticipant = isNonParticipantRow(row);
       const colorSpan = userLink.querySelector("span[class*='user-']");
-      const ratingClass = colorSpan
+      const rawRatingClass = colorSpan
         ? Array.from(colorSpan.classList).find((c) => c.startsWith("user-")) || null
         : null;
+      // Non-participant rows on AtCoder always render as plain black (`user-unrated`);
+      // treat that as unknown so hydrated profile colors are never masked or overwritten.
+      const ratingClass =
+        isNonParticipant && rawRatingClass === "user-unrated" ? null : rawRatingClass;
       const flagImg = row.querySelector('img[src*="/flag/"]');
       const flagSrc = flagImg ? flagImg.getAttribute("src") : null;
       const userCell = userLink.closest("td");
       const prefixNodes = extractPrefixNodes(userCell, userLink);
 
       const prev = state.userMeta.get(key) || {};
+      const nextRatingClass =
+        ratingClass && ratingClass !== "user-unrated"
+          ? ratingClass
+          : prev.ratingClass && prev.ratingClass !== "user-unrated"
+            ? prev.ratingClass
+            : ratingClass || prev.ratingClass || null;
       state.userMeta.set(key, {
         displayName: username,
-        ratingClass: ratingClass || prev.ratingClass || null,
+        ratingClass: nextRatingClass,
         flagSrc: flagSrc || prev.flagSrc || null,
+        iconSrc: prev.iconSrc || null,
         prefixNodes: prefixNodes.length > 0 ? prefixNodes : prev.prefixNodes || [],
       });
+    }
+  }
+
+  function getProfileCacheKey(username) {
+    return `au_user_profile_v1_${username.toLowerCase()}`;
+  }
+
+  function readProfileCache(username) {
+    try {
+      const raw = localStorage.getItem(getProfileCacheKey(username));
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || Date.now() - parsed.savedAt > PROFILE_CACHE_TTL_MS) return null;
+      return parsed.profile || null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function writeProfileCache(username, profile) {
+    try {
+      localStorage.setItem(
+        getProfileCacheKey(username),
+        JSON.stringify({ savedAt: Date.now(), profile })
+      );
+    } catch (_) {
+      // Ignore storage quota errors
+    }
+  }
+
+  function applyProfileMeta(username, profile) {
+    if (!profile) return;
+    const key = username.toLowerCase();
+    const prev = state.userMeta.get(key) || {};
+    const nextRatingClass =
+      profile.ratingClass && profile.ratingClass !== "user-unrated"
+        ? profile.ratingClass
+        : prev.ratingClass || profile.ratingClass || null;
+    state.userMeta.set(key, {
+      displayName: prev.displayName || username,
+      ratingClass: nextRatingClass,
+      flagSrc: prev.flagSrc || profile.flagSrc || null,
+      iconSrc: prev.iconSrc || profile.iconSrc || null,
+      prefixNodes: prev.prefixNodes || [],
+    });
+  }
+
+  /**
+   * For upsolved users who did not participate in-contest (and therefore lack rating color,
+   * flag, or rating icon from the standings DOM), hydrate their profile from localStorage
+   * cache or `/users/<username>`.
+   */
+  function hydrateMissingUserProfiles(rows) {
+    for (const row of rows) {
+      const key = row.username.toLowerCase();
+      const meta = state.userMeta.get(key);
+      const hasNativeDecorations = Boolean(meta?.prefixNodes?.length > 0 && meta?.ratingClass);
+      const hasProfileDecorations = Boolean(meta?.ratingClass && (meta?.flagSrc || meta?.iconSrc));
+      if (hasNativeDecorations || hasProfileDecorations) continue;
+
+      if (state.profileRequested.has(key)) continue;
+      state.profileRequested.add(key);
+
+      const cached = readProfileCache(row.username);
+      if (cached) {
+        applyProfileMeta(row.username, cached);
+        scheduleStreamRender();
+        continue;
+      }
+
+      fetch(`/users/${encodeURIComponent(row.username)}`, { credentials: "same-origin" })
+        .then((resp) => (resp.ok ? resp.text() : null))
+        .then((html) => {
+          if (!html) return;
+          const doc = domParser.parseFromString(html, "text/html");
+          const profile = Parser.parseUserProfileDocument(doc, row.username);
+          writeProfileCache(row.username, profile);
+          applyProfileMeta(row.username, profile);
+          scheduleStreamRender();
+        })
+        .catch(() => {
+          // Non-fatal: fallback styling remains usable
+        });
     }
   }
 
@@ -599,6 +705,7 @@ function init() {
       if (cached) {
         state.upsolveRows = cached;
         renderAll();
+        hydrateMissingUserProfiles(state.upsolveRows);
         return;
       }
     }
@@ -621,6 +728,7 @@ function init() {
           if (item?.hasAnyActivity) {
             aggregated.push(item);
             state.upsolveRows = Logic.sortUpsolveRows(aggregated);
+            hydrateMissingUserProfiles([item]);
             scheduleStreamRender();
           }
         } catch (_) {
@@ -679,12 +787,21 @@ function init() {
         userTd.appendChild(node.cloneNode(true));
         userTd.appendChild(document.createTextNode(" "));
       }
-    } else if (meta?.flagSrc) {
-      const img = document.createElement("img");
-      img.src = meta.flagSrc;
-      img.alt = "";
-      userTd.appendChild(img);
-      userTd.appendChild(document.createTextNode(" "));
+    } else {
+      if (meta?.flagSrc) {
+        const img = document.createElement("img");
+        img.src = meta.flagSrc;
+        img.alt = "";
+        userTd.appendChild(img);
+        userTd.appendChild(document.createTextNode(" "));
+      }
+      if (meta?.iconSrc) {
+        const iconImg = document.createElement("img");
+        iconImg.src = meta.iconSrc;
+        iconImg.alt = "";
+        userTd.appendChild(iconImg);
+        userTd.appendChild(document.createTextNode(" "));
+      }
     }
 
     const star = document.createElement("span");
@@ -693,14 +810,51 @@ function init() {
     star.textContent = "*";
     userTd.appendChild(star);
 
+    const displayName = meta?.displayName || row.username;
     const userLink = document.createElement("a");
     userLink.className = "username";
     userLink.href = `/users/${encodeURIComponent(row.username)}`;
     const userSpan = document.createElement("span");
     userSpan.className = meta?.ratingClass || "user-unrated";
-    userSpan.textContent = meta?.displayName || row.username;
+    userSpan.textContent = displayName;
     userLink.appendChild(userSpan);
     userTd.appendChild(userLink);
+
+    // Hover magnifying glass link to all contest submissions for this user (matches native standings)
+    const subsLink = document.createElement("a");
+    subsLink.className = "au-submissions-link";
+    subsLink.href = `/contests/${encodeURIComponent(contestId)}/submissions?f.User=${encodeURIComponent(row.username)}`;
+    subsLink.title = `view ${displayName}'s submissions`;
+    if (state.nativeSearchIconNode) {
+      subsLink.appendChild(state.nativeSearchIconNode.cloneNode(true));
+    } else {
+      const svgNS = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(svgNS, "svg");
+      svg.setAttribute("class", "au-search-svg");
+      svg.setAttribute("viewBox", "0 0 16 16");
+      svg.setAttribute("width", "13");
+      svg.setAttribute("height", "13");
+      svg.setAttribute("aria-hidden", "true");
+      const circle = document.createElementNS(svgNS, "circle");
+      circle.setAttribute("cx", "6.5");
+      circle.setAttribute("cy", "6.5");
+      circle.setAttribute("r", "4.5");
+      circle.setAttribute("fill", "none");
+      circle.setAttribute("stroke", "currentColor");
+      circle.setAttribute("stroke-width", "1.8");
+      const line = document.createElementNS(svgNS, "line");
+      line.setAttribute("x1", "10");
+      line.setAttribute("y1", "10");
+      line.setAttribute("x2", "14.2");
+      line.setAttribute("y2", "14.2");
+      line.setAttribute("stroke", "currentColor");
+      line.setAttribute("stroke-width", "2");
+      line.setAttribute("stroke-linecap", "round");
+      svg.appendChild(circle);
+      svg.appendChild(line);
+      subsLink.appendChild(svg);
+    }
+    userTd.appendChild(subsLink);
     tr.appendChild(userTd);
 
     // 3. Score cell: totalScore (totalWrong)
@@ -746,14 +900,17 @@ function init() {
       } else {
         const taskP = document.createElement("p");
         taskP.className = "au-result-line";
-        const link = document.createElement("a");
-        link.className = "au-cell-link";
-        link.href = `/contests/${encodeURIComponent(contestId)}/submissions?f.Task=${encodeURIComponent(taskScreenName)}&f.User=${encodeURIComponent(row.username)}`;
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-        link.title = `View ${row.username}'s submissions for ${taskScreenName}`;
 
         if (res.accepted) {
+          const link = document.createElement("a");
+          link.className = "au-cell-link";
+          link.href =
+            res.submissionUrl ||
+            `/contests/${encodeURIComponent(contestId)}/submissions?f.Task=${encodeURIComponent(taskScreenName)}&f.User=${encodeURIComponent(row.username)}`;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.title = `View ${row.username}'s latest AC submission`;
+
           const acSpan = document.createElement("span");
           acSpan.className = "standings-ac";
           acSpan.textContent = String(res.score);
@@ -766,14 +923,15 @@ function init() {
             waSpan.textContent = `(${res.wrongCount})`;
             link.appendChild(waSpan);
           }
+
+          taskP.appendChild(link);
         } else if (res.wrongCount > 0) {
           const waSpan = document.createElement("span");
           waSpan.className = "standings-wa";
           waSpan.textContent = `(${res.wrongCount})`;
-          link.appendChild(waSpan);
+          taskP.appendChild(waSpan);
         }
 
-        taskP.appendChild(link);
         taskTd.appendChild(taskP);
       }
 
