@@ -80,10 +80,14 @@ const DEFAULT_UPSOLVE_CACHE_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_PROFILE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_MAX_CACHED_CONTESTS = 30;
 const DEFAULT_MAX_CONCURRENCY = 6;
+const DEFAULT_PROFILE_CONCURRENCY = 4;
 const DEFAULT_MAX_PAGES_PER_USER = 5;
 const DEFAULT_RATE_LIMIT_BACKOFF_MS = 600;
 const UPSOLVE_CONTEST_CACHE_PREFIX = "au_upsolve_contest_v1_";
 const UPSOLVE_CACHE_INDEX_KEY = "au_upsolve_index_v1";
+const UPSOLVE_ACTIVITY_KEY = "au_upsolve_activity_v1";
+const MAX_TRACKED_ACTIVITY_USERS = 300;
+const MAX_ACTIVITY_CONTESTS_PER_USER = 10;
 
 function defaultSleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -117,6 +121,7 @@ export function createAtCoderClient({
 } = {}) {
   const profileInFlight = new Map();
   const contestCacheMemory = new Map();
+  let activityMemory = null;
 
   function getContestCacheKey(contestId) {
     return `${UPSOLVE_CONTEST_CACHE_PREFIX}${contestId}`;
@@ -290,6 +295,68 @@ export function createAtCoderClient({
     }
 
     return { entries, freshUsers, staleUsers, missingUsers };
+  }
+
+  /**
+   * Read per-user upsolve activity stats used to prioritize likely upsolvers.
+   */
+  function readUpsolveActivity() {
+    if (activityMemory) return activityMemory;
+    if (!localStorageImpl) {
+      activityMemory = {};
+      return activityMemory;
+    }
+    try {
+      const raw = localStorageImpl.getItem(UPSOLVE_ACTIVITY_KEY);
+      if (!raw) {
+        activityMemory = {};
+        return activityMemory;
+      }
+      const parsed = JSON.parse(raw);
+      activityMemory = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+      return activityMemory;
+    } catch (_) {
+      activityMemory = {};
+      return activityMemory;
+    }
+  }
+
+  /**
+   * Record that a user had out-of-contest upsolve activity in `contestId` so
+   * future standings loads fetch frequent/recent upsolvers first.
+   */
+  function recordUpsolveActivity(username, contestId, hasAnyActivity) {
+    if (!hasAnyActivity || !username || !contestId) return;
+    const stats = readUpsolveActivity();
+    const key = username.toLowerCase();
+    const existing = stats[key];
+    const prevContests = Array.isArray(existing?.hitContests) ? existing.hitContests : [];
+    const nextContests = prevContests.filter((id) => id !== contestId);
+    nextContests.push(contestId);
+    if (nextContests.length > MAX_ACTIVITY_CONTESTS_PER_USER) {
+      nextContests.splice(0, nextContests.length - MAX_ACTIVITY_CONTESTS_PER_USER);
+    }
+
+    stats[key] = {
+      hitContests: nextContests,
+      lastHitAt: nowImpl(),
+    };
+
+    const keys = Object.keys(stats);
+    if (keys.length > MAX_TRACKED_ACTIVITY_USERS) {
+      keys.sort((a, b) => (stats[a]?.lastHitAt || 0) - (stats[b]?.lastHitAt || 0));
+      const toRemove = keys.length - MAX_TRACKED_ACTIVITY_USERS;
+      for (let i = 0; i < toRemove; i++) {
+        delete stats[keys[i]];
+      }
+    }
+
+    if (!localStorageImpl) return;
+    try {
+      localStorageImpl.setItem(UPSOLVE_ACTIVITY_KEY, JSON.stringify(stats));
+    } catch (_) {
+      // Ignore storage quota errors
+    }
   }
 
   /**
@@ -495,6 +562,28 @@ export function createAtCoderClient({
   }
 
   /**
+   * Fetch multiple user profiles with bounded concurrency, invoking
+   * `onProfileFetched(username, profile)` as each completes.
+   */
+  async function fetchUserProfiles(usernames, { onProfileFetched } = {}) {
+    if (!Array.isArray(usernames) || usernames.length === 0) return;
+    let nextIndex = 0;
+    const concurrency = Math.min(DEFAULT_PROFILE_CONCURRENCY, maxConcurrency, usernames.length);
+
+    async function worker() {
+      while (nextIndex < usernames.length) {
+        const username = usernames[nextIndex++];
+        const profile = await fetchUserProfile(username);
+        if (profile && onProfileFetched) {
+          onProfileFetched(username, profile);
+        }
+      }
+    }
+
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  }
+
+  /**
    * Fetch the logged-in user's submissions for a contest via `/submissions/me`.
    * Returns `null` if the user is not logged in or the request fails.
    * Stops pagination early if `stopWhen(collected)` returns true.
@@ -530,11 +619,14 @@ export function createAtCoderClient({
   return {
     readContestUserUpsolvesCache,
     writeContestUserUpsolveCache,
+    readUpsolveActivity,
+    recordUpsolveActivity,
     readTasksStatusCache,
     writeTasksStatusCache,
     fetchContestOutOfContestSubmissions,
     fetchMyContestSubmissions,
     readCachedUserProfile,
     fetchUserProfile,
+    fetchUserProfiles,
   };
 }

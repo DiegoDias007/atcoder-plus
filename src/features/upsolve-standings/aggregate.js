@@ -27,6 +27,47 @@ export function buildTargetUsers(favorites, currentUser) {
 }
 
 /**
+ * Prioritize target users so the friends most likely to appear in upsolve rows
+ * are fetched in the earliest worker waves:
+ * 1. Logged-in user first
+ * 2. Users with known upsolve activity in the current contest (SWR revalidation)
+ * 3. Users with more recent upsolve hits across prior contests
+ * 4. More recently active upsolvers
+ * 5. Original relative order (participants before non-participants)
+ */
+export function prioritizeTargetUsers(
+  targetUsers,
+  { currentUser = null, cachedActiveUsers = null, activityStats = null } = {}
+) {
+  if (!Array.isArray(targetUsers) || targetUsers.length <= 1) {
+    return Array.isArray(targetUsers) ? [...targetUsers] : [];
+  }
+
+  const currentKey = typeof currentUser === "string" ? currentUser.trim().toLowerCase() : null;
+  const activeSet = cachedActiveUsers instanceof Set ? cachedActiveUsers : null;
+  const stats = activityStats && typeof activityStats === "object" ? activityStats : null;
+
+  return targetUsers
+    .map((username, originalIndex) => {
+      const key = username.toLowerCase();
+      const isCurrent = Boolean(currentKey && key === currentKey);
+      const isCachedActive = Boolean(activeSet?.has(key));
+      const entry = stats?.[key];
+      const hitCount = Array.isArray(entry?.hitContests) ? entry.hitContests.length : 0;
+      const lastHitAt = typeof entry?.lastHitAt === "number" ? entry.lastHitAt : 0;
+      return { username, originalIndex, isCurrent, isCachedActive, hitCount, lastHitAt };
+    })
+    .sort((a, b) => {
+      if (a.isCurrent !== b.isCurrent) return a.isCurrent ? -1 : 1;
+      if (a.isCachedActive !== b.isCachedActive) return a.isCachedActive ? -1 : 1;
+      if (b.hitCount !== a.hitCount) return b.hitCount - a.hitCount;
+      if (b.lastHitAt !== a.lastHitAt) return b.lastHitAt - a.lastHitAt;
+      return a.originalIndex - b.originalIndex;
+    })
+    .map((item) => item.username);
+}
+
+/**
  * Aggregate a single user's submissions into out-of-contest (upsolve) stats.
  *
  * Only submissions strictly after `endTimeMs` are included.

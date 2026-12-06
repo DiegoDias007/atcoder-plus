@@ -4,6 +4,7 @@ import {
   aggregateUserUpsolves,
   buildTargetUsers,
   getRatingColorClass,
+  prioritizeTargetUsers,
   sortUpsolveRows,
 } from "../src/features/upsolve-standings/aggregate.js";
 
@@ -13,6 +14,29 @@ test("buildTargetUsers deduplicates case-insensitively and puts current user fir
     "DiegoDias007"
   );
   assert.deepEqual(users, ["DiegoDias007", "friend3", "friend4"]);
+});
+
+test("prioritizeTargetUsers orders current user, cached active users, frequent/recent upsolvers, then original order", () => {
+  const ordered = prioritizeTargetUsers(
+    ["quiet1", "occasional", "frequent", "cachedActive", "DiegoDias007", "quiet2"],
+    {
+      currentUser: "DiegoDias007",
+      cachedActiveUsers: new Set(["cachedactive"]),
+      activityStats: {
+        occasional: { hitContests: ["abc398"], lastHitAt: 2_000 },
+        frequent: { hitContests: ["abc398", "abc399", "abc400"], lastHitAt: 1_500 },
+      },
+    }
+  );
+
+  assert.deepEqual(ordered, [
+    "DiegoDias007",
+    "cachedActive",
+    "frequent",
+    "occasional",
+    "quiet1",
+    "quiet2",
+  ]);
 });
 
 test("aggregateUserUpsolves filters strictly after endTime and computes scores and wrong counts", () => {

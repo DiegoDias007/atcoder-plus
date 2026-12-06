@@ -312,3 +312,20 @@ test("computeSubmissionWatermark disables incremental stop when cached submissio
   assert.equal(result.incremental, false);
   assert.equal(result.submissions.length, 2);
 });
+
+test("AtCoder client records upsolve activity per user with deduplicated contest history", () => {
+  const local = createMemoryStorage();
+  let now = 5_000;
+  const client = createAtCoderClient({ localStorageImpl: local, nowImpl: () => now });
+
+  client.recordUpsolveActivity("friend2", "abc400", true);
+  now += 1_000;
+  client.recordUpsolveActivity("FRIEND2", "abc400", true);
+  now += 1_000;
+  client.recordUpsolveActivity("friend2", "abc401", true);
+  client.recordUpsolveActivity("quiet", "abc401", false);
+
+  const stats = client.readUpsolveActivity();
+  assert.deepEqual(stats.friend2, { hitContests: ["abc400", "abc401"], lastHitAt: 7_000 });
+  assert.equal(stats.quiet, undefined);
+});

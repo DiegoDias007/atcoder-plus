@@ -1,7 +1,12 @@
 import { computeSubmissionWatermark, mergeSubmissions } from "../../atcoder/client.js";
 import { parseContestEndTimeFromDom } from "../../atcoder/parsers.js";
 import { collectFavoriteUserGroups, isFavoritesOnlyActive } from "../../atcoder/standings-dom.js";
-import { aggregateUserUpsolves, buildTargetUsers, sortUpsolveRows } from "./aggregate.js";
+import {
+  aggregateUserUpsolves,
+  buildTargetUsers,
+  prioritizeTargetUsers,
+  sortUpsolveRows,
+} from "./aggregate.js";
 import {
   buildUpsolveUserRow,
   findUpsolveInsertionAnchor,
@@ -49,7 +54,10 @@ export function createUpsolveStandingsFeature({
     upsolveRows = sortUpsolveRows(aggregated);
   }
 
-  function hydrateMissingProfiles(rows) {
+  function hydrateMissingProfiles(rows, { allowNetwork = true } = {}) {
+    const toFetch = [];
+    let appliedCached = false;
+
     for (const row of rows) {
       const key = row.username.toLowerCase();
       const meta = harvester.getUserMeta(row.username);
@@ -58,19 +66,30 @@ export function createUpsolveStandingsFeature({
       if (hasNativeDecorations || hasProfileDecorations) continue;
 
       if (profileRequested.has(key)) continue;
-      profileRequested.add(key);
 
       const cached = client.readCachedUserProfile(row.username);
       if (cached) {
+        profileRequested.add(key);
         harvester.mergeUserMeta(row.username, cached);
-        scheduleRender();
+        appliedCached = true;
         continue;
       }
 
-      client.fetchUserProfile(row.username).then((profile) => {
-        if (!profile) return;
-        harvester.mergeUserMeta(row.username, profile);
-        scheduleRender();
+      if (!allowNetwork) continue;
+      profileRequested.add(key);
+      toFetch.push(row.username);
+    }
+
+    if (appliedCached) {
+      scheduleRender();
+    }
+
+    if (toFetch.length > 0) {
+      client.fetchUserProfiles(toFetch, {
+        onProfileFetched(username, profile) {
+          harvester.mergeUserMeta(username, profile);
+          scheduleRender();
+        },
       });
     }
   }
@@ -150,21 +169,29 @@ export function createUpsolveStandingsFeature({
       }
     }
 
+    const uncachedOrStale = targetUsers.filter((u) => !entries.get(u.toLowerCase())?.isFresh);
+
     if (entries.size > 0) {
       rebuildUpsolveRows(endTimeMs, taskScreenNames);
       if (upsolveRows.length > 0) {
-        hydrateMissingProfiles(upsolveRows);
+        // Apply cached profiles immediately; only trigger network profile fetches now if no submissions need fetching
+        hydrateMissingProfiles(upsolveRows, { allowNetwork: uncachedOrStale.length === 0 });
         scheduleRender();
       }
     }
 
-    const usersToFetch = targetUsers.filter((u) => !entries.get(u.toLowerCase())?.isFresh);
-    if (usersToFetch.length === 0) {
+    if (uncachedOrStale.length === 0) {
       return;
     }
 
-    loading = true;
     const activeBeforeFetch = new Set(upsolveRows.map((r) => r.username.toLowerCase()));
+    const usersToFetch = prioritizeTargetUsers(uncachedOrStale, {
+      currentUser: ctx.userScreenName,
+      cachedActiveUsers: activeBeforeFetch,
+      activityStats: client.readUpsolveActivity(),
+    });
+
+    loading = true;
 
     try {
       await client.fetchContestOutOfContestSubmissions(contestId, usersToFetch, endTimeMs, {
@@ -198,11 +225,15 @@ export function createUpsolveStandingsFeature({
           const allowedTasks = taskScreenNames.length > 0 ? new Set(taskScreenNames) : null;
           const item = aggregateUserUpsolves(username, mergedSubmissions, endTimeMs, allowedTasks);
           const isActive = Boolean(item?.hasAnyActivity);
+          if (isActive) {
+            client.recordUpsolveActivity(username, contestId, true);
+          }
           if (isActive || activeBeforeFetch.has(key)) {
             rebuildUpsolveRows(endTimeMs, taskScreenNames);
             if (isActive) {
               activeBeforeFetch.add(key);
-              hydrateMissingProfiles([item]);
+              // Only hydrate synchronously from localStorage while submission fetches are in flight
+              hydrateMissingProfiles([item], { allowNetwork: false });
             } else {
               activeBeforeFetch.delete(key);
             }
@@ -214,6 +245,7 @@ export function createUpsolveStandingsFeature({
       rebuildUpsolveRows(endTimeMs, taskScreenNames);
     } finally {
       loading = false;
+      hydrateMissingProfiles(upsolveRows, { allowNetwork: true });
       scheduleRender();
     }
   }
