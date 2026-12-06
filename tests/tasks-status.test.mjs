@@ -431,22 +431,32 @@ test("mountTasksStatusFeature applies left accent bars, right-aligned badges, an
   assert.equal(rows[3].children[0].dataset.auTooltip, undefined);
   assert.equal(rows[3].children[1].firstElementChild.children.length, 1);
 
-  // Hovering a badge displays the floating Bootstrap tooltip and mouseout hides it
+  // Hovering a badge displays the floating Bootstrap tooltip with fixed positioning and mouseout hides it
   const tooltipEl = doc.getElementById("au-task-status-tooltip");
   assert.ok(tooltipEl);
+  assert.equal(tooltipEl.style.position, "fixed");
+
+  badgeC._rect = { left: 420, top: 260, width: 32, height: 18, bottom: 278, right: 452 };
+  tooltipEl._rect = { left: 0, top: 0, width: 96, height: 28, bottom: 28, right: 96 };
   table.dispatchEvent("mouseover", { target: badgeC });
   assert.equal(tooltipEl.style.display, "block");
   assert.equal(tooltipEl.querySelector(".tooltip-inner").textContent, "Wrong Answer");
+  assert.equal(tooltipEl.classList.contains("top"), true);
   assert.equal(tooltipEl.classList.contains("in"), true);
+  assert.equal(tooltipEl.style.top, "232px");
+  assert.equal(tooltipEl.style.left, "388px");
 
   table.dispatchEvent("mouseout", { target: badgeC, relatedTarget: null });
   assert.equal(tooltipEl.style.display, "none");
 
-  // Hovering the accented letter link also triggers the tooltip via closest("[data-au-tooltip]")
+  // Hovering an accented letter cell near AtCoder's fixed top navbar flips the tooltip below it
   const letterLinkA = rows[0].children[0].firstElementChild;
+  rows[0].children[0]._rect = { left: 120, top: 60, width: 36, height: 37, bottom: 97, right: 156 };
   table.dispatchEvent("mouseover", { target: letterLinkA });
   assert.equal(tooltipEl.style.display, "block");
   assert.equal(tooltipEl.querySelector(".tooltip-inner").textContent, "Accepted");
+  assert.equal(tooltipEl.classList.contains("bottom"), true);
+  assert.equal(tooltipEl.style.top, "97px");
 
   assert.deepEqual(writtenCache, {
     abc400_a: "AC",

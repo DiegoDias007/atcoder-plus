@@ -3,6 +3,7 @@ import { areAllTasksAccepted, computeTaskStatuses, getVerdictBadgeMeta } from ".
 
 const BAR_CLASSES = ["au-task-bar-ac", "au-task-bar-warn", "au-task-bar-pending"];
 const TOOLTIP_MARGIN_PX = 8;
+const TOOLTIP_TOP_CLEARANCE_PX = 56;
 const TOOLTIP_ARROW_INSET_PX = 10;
 
 function getOrCreateStatusTooltip(doc) {
@@ -22,6 +23,7 @@ function getOrCreateStatusTooltip(doc) {
   tooltip.id = "au-task-status-tooltip";
   tooltip.className = "tooltip top fade au-task-status-tooltip";
   tooltip.setAttribute?.("role", "tooltip");
+  tooltip.style.position = "fixed";
   tooltip.style.display = "none";
 
   const arrow = doc.createElement("div");
@@ -77,7 +79,7 @@ function attachStatusTooltip(table, doc) {
 
     const maxLeft = Math.max(TOOLTIP_MARGIN_PX, viewportWidth - tipRect.width - TOOLTIP_MARGIN_PX);
     const left = Math.min(Math.max(TOOLTIP_MARGIN_PX, centerX - tipRect.width / 2), maxLeft);
-    const placeAbove = targetRect.top - tipRect.height >= TOOLTIP_MARGIN_PX;
+    const placeAbove = targetRect.top - tipRect.height >= TOOLTIP_TOP_CLEARANCE_PX;
     const top = placeAbove ? targetRect.top - tipRect.height : targetRect.bottom;
 
     const arrowMaxX = Math.max(TOOLTIP_ARROW_INSET_PX, tipRect.width - TOOLTIP_ARROW_INSET_PX);

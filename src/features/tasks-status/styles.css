@@ -33,13 +33,14 @@ td.au-task-bar-pending {
   cursor: default;
 }
 
-.au-task-status-tooltip {
-  position: fixed;
+.tooltip.au-task-status-tooltip {
+  position: fixed !important;
+  z-index: 10000;
   pointer-events: none;
   white-space: nowrap;
 }
 
-.au-task-status-tooltip .tooltip-inner {
+.tooltip.au-task-status-tooltip .tooltip-inner {
   max-width: none;
   white-space: nowrap;
 }
