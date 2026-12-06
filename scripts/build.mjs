@@ -17,6 +17,7 @@ const buildOptions = {
   entryPoints: {
     content: path.join(rootDir, "src", "main.js"),
     "page-bridge": path.join(rootDir, "src", "bridge", "page-bridge.js"),
+    background: path.join(rootDir, "src", "background.js"),
     styles: path.join(rootDir, "src", "styles", "main.css"),
   },
   outdir: distDir,
