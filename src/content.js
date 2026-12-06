@@ -14,6 +14,18 @@ function init() {
   const contestId = pathMatch[1];
   const isVirtualStandings = pathMatch[3] === "virtual";
 
+  function isPageReload() {
+    try {
+      const navEntries = performance.getEntriesByType?.("navigation");
+      if (navEntries && navEntries.length > 0) {
+        return navEntries[0].type === "reload";
+      }
+      return performance.navigation?.type === 1;
+    } catch (_) {
+      return false;
+    }
+  }
+
   const state = {
     context: {
       contestScreenName: contestId,
@@ -23,13 +35,13 @@ function init() {
       favorites: [],
       vueFavOnly: null,
     },
-    userMeta: new Map(), // lowercase username -> { ratingClass, country, displayName }
+    userMeta: new Map(), // lowercase username -> { ratingClass, flagSrc, prefixNodes, displayName }
+    selfRowClasses: [], // native highlight class(es) harvested from the logged-in user's row
     taskScreenNames: [], // ordered list matching task header columns
     upsolveRows: [],
     loading: false,
     loadedKey: null, // tracks (contestId + target users) to avoid redundant fetches
-    loadProgress: "",
-    errorMessage: null,
+    bypassCacheOnce: isPageReload(),
     observer: null,
     isMutating: false,
     fetchGeneration: 0,
@@ -216,10 +228,13 @@ function init() {
       const td = document.createElement("td");
       td.className = "standings-result au-solved-cell";
       td.dataset.auCol = "solved";
+      const p = document.createElement("p");
+      p.className = "au-result-line";
       const span = document.createElement("span");
       span.className = "au-solved-num";
       span.textContent = String(solvedCount);
-      td.appendChild(span);
+      p.appendChild(span);
+      td.appendChild(p);
       scoreCell.insertAdjacentElement("afterend", td);
     }
   }
@@ -248,7 +263,7 @@ function init() {
       // If this cell ends right at the Score column, insert an empty Solved cell after it
       if (end === scoreIndex) {
         const td = document.createElement("td");
-        td.className = "au-solved-cell au-solved-muted";
+        td.className = "standings-result au-solved-cell";
         td.dataset.auCol = "solved";
         td.textContent = "-";
         cell.insertAdjacentElement("afterend", td);
@@ -294,11 +309,35 @@ function init() {
   }
 
   /**
-   * Harvest rating color classes and flags from existing DOM rows (and StandingsData JSON).
+   * Clone decorative prefix elements (country flag, rating chevron/crown) that appear
+   * before the username link in a native AtCoder standings row.
+   */
+  function extractPrefixNodes(userCell, userLink) {
+    if (!userCell) return [];
+    const nodes = [];
+    for (const child of userCell.childNodes) {
+      if (
+        child === userLink ||
+        (child.nodeType === Node.ELEMENT_NODE && child.contains(userLink))
+      ) {
+        break;
+      }
+      if (child.nodeType === Node.ELEMENT_NODE) {
+        if (child.matches('button, input, a, [class*="fav"]')) continue;
+        nodes.push(child.cloneNode(true));
+      }
+    }
+    return nodes;
+  }
+
+  /**
+   * Harvest rating color classes, flags, rating icons, and self-row classes from native DOM rows.
    */
   function harvestUserMetaFromDom(tbody) {
     if (!tbody) return;
     const rows = tbody.querySelectorAll("tr:not([data-au-upsolve])");
+    const currentUserKey = state.context.userScreenName?.toLowerCase() || null;
+
     for (const row of rows) {
       const userLink = row.querySelector('a[href^="/users/"]');
       if (!userLink) continue;
@@ -306,18 +345,28 @@ function init() {
       if (!username) continue;
       const key = username.toLowerCase();
 
+      if (currentUserKey && key === currentUserKey && row.classList.length > 0) {
+        const nativeClasses = Array.from(row.classList).filter((c) => !c.startsWith("au-"));
+        if (nativeClasses.length > 0) {
+          state.selfRowClasses = nativeClasses;
+        }
+      }
+
       const colorSpan = userLink.querySelector("span[class*='user-']");
       const ratingClass = colorSpan
         ? Array.from(colorSpan.classList).find((c) => c.startsWith("user-")) || null
         : null;
       const flagImg = row.querySelector('img[src*="/flag/"]');
       const flagSrc = flagImg ? flagImg.getAttribute("src") : null;
+      const userCell = userLink.closest("td");
+      const prefixNodes = extractPrefixNodes(userCell, userLink);
 
       const prev = state.userMeta.get(key) || {};
       state.userMeta.set(key, {
         displayName: username,
         ratingClass: ratingClass || prev.ratingClass || null,
         flagSrc: flagSrc || prev.flagSrc || null,
+        prefixNodes: prefixNodes.length > 0 ? prefixNodes : prev.prefixNodes || [],
       });
     }
   }
@@ -356,6 +405,7 @@ function init() {
             displayName: entry.UserScreenName,
             ratingClass: prev.ratingClass || Logic.getRatingColorClass(rating),
             flagSrc,
+            prefixNodes: prev.prefixNodes || [],
           });
         }
       }
@@ -365,7 +415,7 @@ function init() {
   }
 
   function getCacheKey() {
-    return `au_upsolve_v1_${contestId}`;
+    return `au_upsolve_v2_${contestId}`;
   }
 
   function readCache(targetUsers) {
@@ -420,7 +470,19 @@ function init() {
 
       const html = await resp.text();
       const doc = domParser.parseFromString(html, "text/html");
-      const { submissions, hasNextPage } = Parser.parseSubmissionsDocument(doc);
+      const { submissions, hasNextPage, userRatingClass } = Parser.parseSubmissionsDocument(doc);
+      if (userRatingClass) {
+        const key = username.toLowerCase();
+        const prev = state.userMeta.get(key) || {};
+        if (!prev.ratingClass) {
+          state.userMeta.set(key, {
+            displayName: prev.displayName || username,
+            ratingClass: userRatingClass,
+            flagSrc: prev.flagSrc || null,
+            prefixNodes: prev.prefixNodes || [],
+          });
+        }
+      }
       if (submissions.length === 0) break;
 
       let reachedContestPeriod = false;
@@ -441,7 +503,7 @@ function init() {
     return collected;
   }
 
-  async function loadUpsolveData(forceRefresh = false) {
+  async function loadUpsolveData() {
     const endTimeMs = state.context.endTimeMs || Parser.parseContestEndTimeFromDom(document);
     if (!endTimeMs || Date.now() <= endTimeMs) {
       // Contest has not ended yet
@@ -471,16 +533,18 @@ function init() {
       .map((u) => u.toLowerCase())
       .sort()
       .join(",")}`;
-    if (!forceRefresh && (state.loading || state.loadedKey === loadKey)) {
+    if (state.loading || state.loadedKey === loadKey) {
       return;
     }
 
-    if (!forceRefresh) {
+    const shouldBypassCache = state.bypassCacheOnce;
+    state.bypassCacheOnce = false;
+
+    if (!shouldBypassCache) {
       const cached = readCache(targetUsers);
       if (cached) {
         state.upsolveRows = cached;
         state.loadedKey = loadKey;
-        state.errorMessage = null;
         await fetchStandingsJsonMeta();
         renderAll();
         return;
@@ -489,15 +553,11 @@ function init() {
 
     const gen = ++state.fetchGeneration;
     state.loading = true;
-    state.errorMessage = null;
-    state.loadProgress = `0 / ${targetUsers.length}`;
-    renderAll();
 
     await fetchStandingsJsonMeta();
 
     const allowedTasks = state.taskScreenNames.length > 0 ? new Set(state.taskScreenNames) : null;
     const aggregated = [];
-    let completed = 0;
 
     try {
       for (let i = 0; i < targetUsers.length; i += MAX_CONCURRENCY) {
@@ -510,9 +570,6 @@ function init() {
               return Logic.aggregateUserUpsolves(user, subs, endTimeMs, allowedTasks);
             } catch (_) {
               return null;
-            } finally {
-              completed++;
-              state.loadProgress = `${completed} / ${targetUsers.length}`;
             }
           })
         );
@@ -536,13 +593,9 @@ function init() {
       state.upsolveRows = Logic.sortUpsolveRows(aggregated);
       state.loadedKey = loadKey;
       writeCache(targetUsers, state.upsolveRows);
-    } catch (err) {
-      if (gen !== state.fetchGeneration) return;
-      state.errorMessage = "Failed to load upsolve submissions.";
     } finally {
       if (gen === state.fetchGeneration) {
         state.loading = false;
-        state.loadProgress = "";
         renderAll();
       }
     }
@@ -555,55 +608,6 @@ function init() {
     }
   }
 
-  function buildDividerRow(totalCols) {
-    const tr = document.createElement("tr");
-    tr.className = "au-upsolve-divider";
-    tr.dataset.auUpsolve = "true";
-
-    const td = document.createElement("td");
-    td.colSpan = totalCols;
-
-    const inner = document.createElement("div");
-    inner.className = "au-divider-inner";
-
-    const left = document.createElement("div");
-    left.className = "au-divider-left";
-
-    const title = document.createElement("span");
-    title.className = "au-divider-title";
-    title.textContent = "* Upsolved (Out of Contest)";
-    left.appendChild(title);
-
-    const meta = document.createElement("span");
-    meta.className = "au-divider-meta";
-    if (state.loading) {
-      meta.textContent = `Loading ${state.loadProgress}...`;
-    } else if (state.errorMessage) {
-      meta.textContent = state.errorMessage;
-    } else {
-      const count = state.upsolveRows.length;
-      meta.textContent = count === 1 ? "1 user" : `${count} users`;
-    }
-    left.appendChild(meta);
-
-    const refreshBtn = document.createElement("button");
-    refreshBtn.type = "button";
-    refreshBtn.className = "au-refresh-btn";
-    refreshBtn.textContent = state.loading ? "Loading..." : "Refresh";
-    refreshBtn.disabled = state.loading;
-    refreshBtn.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      loadUpsolveData(true);
-    });
-
-    inner.appendChild(left);
-    inner.appendChild(refreshBtn);
-    td.appendChild(inner);
-    tr.appendChild(td);
-    return tr;
-  }
-
   function buildUpsolveUserRow(row, totalCols) {
     const tr = document.createElement("tr");
     tr.className = "au-upsolve-row";
@@ -613,26 +617,32 @@ function init() {
       state.context.userScreenName &&
       row.username.toLowerCase() === state.context.userScreenName.toLowerCase();
     if (isSelf) {
-      tr.classList.add("au-upsolve-self");
+      const selfClasses = state.selfRowClasses.length > 0 ? state.selfRowClasses : ["warning"];
+      tr.classList.add(...selfClasses);
     }
 
-    // 1. Rank cell: "-"
+    // 1. Rank cell: "-" (matches native AtCoder non-participant rows)
     const rankTd = document.createElement("td");
     rankTd.className = "standings-rank";
     rankTd.textContent = "-";
     tr.appendChild(rankTd);
 
-    // 2. User cell: [flag] * username
+    // 2. User cell: [native flag & rating icon] * username
     const userTd = document.createElement("td");
     userTd.className = "standings-username";
     const meta = state.userMeta.get(row.username.toLowerCase());
 
-    if (meta?.flagSrc) {
+    if (meta?.prefixNodes?.length > 0) {
+      for (const node of meta.prefixNodes) {
+        userTd.appendChild(node.cloneNode(true));
+        userTd.appendChild(document.createTextNode(" "));
+      }
+    } else if (meta?.flagSrc) {
       const img = document.createElement("img");
-      img.className = "au-flag";
       img.src = meta.flagSrc;
       img.alt = "";
       userTd.appendChild(img);
+      userTd.appendChild(document.createTextNode(" "));
     }
 
     const star = document.createElement("span");
@@ -655,6 +665,7 @@ function init() {
     const scoreTd = document.createElement("td");
     scoreTd.className = "standings-result";
     const scoreP = document.createElement("p");
+    scoreP.className = "au-result-line";
     const scoreSpan = document.createElement("span");
     scoreSpan.className = "standings-score";
     scoreSpan.textContent = String(row.totalScore);
@@ -673,10 +684,13 @@ function init() {
     const solvedTd = document.createElement("td");
     solvedTd.className = "standings-result au-solved-cell";
     solvedTd.dataset.auCol = "solved";
+    const solvedP = document.createElement("p");
+    solvedP.className = "au-result-line";
     const solvedSpan = document.createElement("span");
     solvedSpan.className = "au-solved-num";
     solvedSpan.textContent = String(row.solvedCount);
-    solvedTd.appendChild(solvedSpan);
+    solvedP.appendChild(solvedSpan);
+    solvedTd.appendChild(solvedP);
     tr.appendChild(solvedTd);
 
     // 5. Task cells (A, B, C, ...)
@@ -688,6 +702,8 @@ function init() {
       if (!res) {
         taskTd.textContent = "-";
       } else {
+        const taskP = document.createElement("p");
+        taskP.className = "au-result-line";
         const link = document.createElement("a");
         link.className = "au-cell-link";
         link.href = `/contests/${encodeURIComponent(contestId)}/submissions?f.Task=${encodeURIComponent(taskScreenName)}&f.User=${encodeURIComponent(row.username)}`;
@@ -715,7 +731,8 @@ function init() {
           link.appendChild(waSpan);
         }
 
-        taskTd.appendChild(link);
+        taskP.appendChild(link);
+        taskTd.appendChild(taskP);
       }
 
       tr.appendChild(taskTd);
@@ -725,7 +742,7 @@ function init() {
     const renderedCols = 4 + state.taskScreenNames.length;
     for (let extra = renderedCols; extra < totalCols; extra++) {
       const padTd = document.createElement("td");
-      padTd.className = "standings-result au-solved-muted";
+      padTd.className = "standings-result";
       padTd.textContent = "-";
       tr.appendChild(padTd);
     }
@@ -750,7 +767,7 @@ function init() {
       const contestEnded = Boolean(endTimeMs && Date.now() > endTimeMs);
       const favOnly = isFavoritesOnlyActive(tbody);
 
-      if (isVirtualStandings || !contestEnded || !favOnly) {
+      if (isVirtualStandings || !contestEnded || !favOnly || state.upsolveRows.length === 0) {
         return;
       }
 
@@ -766,21 +783,8 @@ function init() {
       }
 
       const fragment = document.createDocumentFragment();
-      fragment.appendChild(buildDividerRow(colInfo.totalCols));
-
-      if (state.upsolveRows.length > 0) {
-        for (const row of state.upsolveRows) {
-          fragment.appendChild(buildUpsolveUserRow(row, colInfo.totalCols));
-        }
-      } else if (!state.loading && state.loadedKey) {
-        const emptyTr = document.createElement("tr");
-        emptyTr.className = "au-upsolve-empty";
-        emptyTr.dataset.auUpsolve = "true";
-        const emptyTd = document.createElement("td");
-        emptyTd.colSpan = colInfo.totalCols;
-        emptyTd.textContent = "No out-of-contest submissions from favorited users yet.";
-        emptyTr.appendChild(emptyTd);
-        fragment.appendChild(emptyTr);
+      for (const row of state.upsolveRows) {
+        fragment.appendChild(buildUpsolveUserRow(row, colInfo.totalCols));
       }
 
       if (anchor) {
@@ -807,7 +811,7 @@ function init() {
 
       const found = getStandingsTable();
       if (found && !isVirtualStandings && isFavoritesOnlyActive(found.tbody)) {
-        loadUpsolveData(false);
+        loadUpsolveData();
       }
     });
   }

@@ -44,10 +44,19 @@ export function parseSubmissionsDocument(doc) {
 
   const rows = doc.querySelectorAll("table.table tbody tr");
   const submissions = [];
+  let userRatingClass = null;
 
   for (const row of rows) {
     const cells = row.querySelectorAll("td");
     if (cells.length < 7) continue;
+
+    if (!userRatingClass) {
+      const colorSpan = cells[2].querySelector('span[class*="user-"]');
+      if (colorSpan) {
+        userRatingClass =
+          Array.from(colorSpan.classList).find((c) => c.startsWith("user-")) || null;
+      }
+    }
 
     const timeEl = cells[0].querySelector("time") || cells[0];
     const timestampMs = parseAtCoderTimestamp(timeEl.textContent || "");
@@ -94,7 +103,7 @@ export function parseSubmissionsDocument(doc) {
     }
   }
 
-  return { submissions, hasNextPage };
+  return { submissions, hasNextPage, userRatingClass };
 }
 
 /**
