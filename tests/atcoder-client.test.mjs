@@ -38,7 +38,11 @@ test("AtCoder client caches contest upsolves per user in localStorage with TTL, 
   });
 
   // Adding a new user ("alice") keeps existing users fresh and only marks "alice" missing
-  const initial = client.readContestUserUpsolvesCache("abc400", ["diegodias007", "FRIEND2", "alice"]);
+  const initial = client.readContestUserUpsolvesCache("abc400", [
+    "diegodias007",
+    "FRIEND2",
+    "alice",
+  ]);
   assert.deepEqual(initial.freshUsers, ["diegodias007", "FRIEND2"]);
   assert.deepEqual(initial.staleUsers, []);
   assert.deepEqual(initial.missingUsers, ["alice"]);
@@ -59,8 +63,14 @@ test("AtCoder client caches contest upsolves per user in localStorage with TTL, 
   assert.deepEqual(expired.entries.get("friend2").submissions, subs);
 
   // Bounded LRU evicts oldest contest once maxCachedContests (2) is exceeded
-  client.writeContestUserUpsolveCache("abc401", "friend2", { submissions: [], userRatingClass: null });
-  client.writeContestUserUpsolveCache("abc402", "friend2", { submissions: [], userRatingClass: null });
+  client.writeContestUserUpsolveCache("abc401", "friend2", {
+    submissions: [],
+    userRatingClass: null,
+  });
+  client.writeContestUserUpsolveCache("abc402", "friend2", {
+    submissions: [],
+    userRatingClass: null,
+  });
   assert.equal(local.hasKey("au_upsolve_contest_v1_abc400"), false);
   assert.equal(local.hasKey("au_upsolve_contest_v1_abc401"), true);
   assert.equal(local.hasKey("au_upsolve_contest_v1_abc402"), true);
