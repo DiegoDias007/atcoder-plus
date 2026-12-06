@@ -21,10 +21,11 @@ npm run build
 ## Development
 
 ```bash
-npm run watch   # Rebuild dist/ on file changes
-npm test        # Run unit tests
-npm run check   # Run Biome linter and formatter checks
-npm run format  # Auto-format files with Biome
+npm run watch      # Rebuild dist/ on file changes
+npm test           # Run unit tests
+npm run benchmark  # Run simulated standings fetch benchmark
+npm run check      # Run Biome linter and formatter checks
+npm run format     # Auto-format files with Biome
 ```
 
 ## Project Structure
@@ -49,7 +50,8 @@ src/
 
 ## How It Works
 
-- Reads your logged-in AtCoder handle, favorites list, and contest end time from the page via the MAIN-world bridge (`src/bridge/page-bridge.js`).
-- Fetches each favorited user's submissions concurrently from `/contests/<contest_id>/submissions?f.User=<handle>` (stopping pagination as soon as timestamps reach the in-contest window), at most once per page load.
-- Filters strictly to submissions after `endTime`, computes per-task upsolve scores and wrong-attempt counts (excluding `CE`, `WJ`, and `WR`, and counting score penalties only on accepted tasks to match AtCoder standings), hydrates rating decorations for non-participants from `/users/<handle>` (cached 24 hours in `localStorage`), and caches contest results in `sessionStorage` for 5 minutes (bypassed automatically on page reload).
+- Runs at `document_end` and reads your logged-in AtCoder handle, favorites list, Favorites Only state, and contest end time via the MAIN-world bridge (`src/bridge/page-bridge.js`) so upsolve fetching starts in parallel with AtCoder's own `standings/json` load.
+- Persists per-user contest upsolve submissions in a bounded LRU `localStorage` cache (5-minute freshness TTL) with stale-while-revalidate: cached rows paint immediately across tabs and reloads while stale or missing users revalidate in the background.
+- Fetches out-of-contest submissions concurrently from `/contests/<contest_id>/submissions?f.User=<handle>`, prioritizing the logged-in user and recently active upsolvers first, and using per-user submission ID watermarks to stop pagination early during refreshes (falling back to a full pass if any cached verdict is `WJ`/`WR`).
+- Filters strictly to submissions after `endTime`, computes per-task upsolve scores and wrong-attempt counts (excluding `CE`, `WJ`, and `WR`, and counting score penalties only on accepted tasks to match AtCoder standings), and defers uncached non-participant `/users/<handle>` profile hydration (cached 24 hours in `localStorage`) until submission fetches finish and the standings table is harvested.
 - On `/contests/<contest_id>/tasks`, paints cached task statuses immediately from `sessionStorage` and revalidates in the background via `/contests/<contest_id>/submissions/me` (stopping pagination early once all tasks are accepted).
