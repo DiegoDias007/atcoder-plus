@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createAtCoderClient } from "../src/atcoder/client.js";
+import {
+  computeSubmissionWatermark,
+  createAtCoderClient,
+  mergeSubmissions,
+} from "../src/atcoder/client.js";
 
 function createMemoryStorage() {
   const store = new Map();
@@ -185,4 +189,126 @@ test("AtCoder client returns null from fetchMyContestSubmissions when redirected
 
   const subs = await client.fetchMyContestSubmissions("abc400");
   assert.equal(subs, null);
+});
+
+test("AtCoder client stops delta pagination at cached submission watermark and merges cleanly", async () => {
+  const endTimeMs = 1_000;
+  const fetchedPages = [];
+
+  const cachedSubs = [
+    {
+      submissionId: 200,
+      timestampMs: 2_000,
+      taskScreenName: "abc400_c",
+      score: 300,
+      status: "AC",
+      submissionUrl: "/contests/abc400/submissions/200",
+    },
+  ];
+  const watermark = computeSubmissionWatermark(cachedSubs);
+  assert.deepEqual(watermark, {
+    latestSubmissionId: 200,
+    latestTimestampMs: 2_000,
+    hasPendingVerdict: false,
+  });
+
+  const client = createAtCoderClient({
+    fetchImpl: async (url) => {
+      fetchedPages.push(url);
+      return { ok: true, status: 200, text: async () => url };
+    },
+    parseHtml: (html) => html,
+    parseSubmissions: () => ({
+      submissions: [
+        {
+          submissionId: 201,
+          timestampMs: 2_500,
+          taskScreenName: "abc400_d",
+          score: 400,
+          status: "AC",
+          submissionUrl: "/contests/abc400/submissions/201",
+        },
+        {
+          submissionId: 200,
+          timestampMs: 2_000,
+          taskScreenName: "abc400_c",
+          score: 300,
+          status: "AC",
+          submissionUrl: "/contests/abc400/submissions/200",
+        },
+      ],
+      hasNextPage: true,
+      userRatingClass: "user-cyan",
+    }),
+  });
+
+  let merged = null;
+  await client.fetchContestOutOfContestSubmissions("abc400", ["friend2"], endTimeMs, {
+    getUserWatermark: () => watermark,
+    onUserFetched(_username, res) {
+      assert.equal(res.incremental, true);
+      assert.equal(res.reachedWatermark, true);
+      assert.equal(res.submissions.length, 1);
+      merged = mergeSubmissions(res.submissions, cachedSubs);
+    },
+  });
+
+  assert.equal(fetchedPages.length, 1);
+  assert.deepEqual(
+    merged.map((s) => s.submissionId),
+    [201, 200]
+  );
+});
+
+test("computeSubmissionWatermark disables incremental stop when cached submissions include WJ/WR", async () => {
+  const watermark = computeSubmissionWatermark([
+    { submissionId: 301, timestampMs: 3_000, taskScreenName: "abc400_e", score: 0, status: "WJ" },
+    { submissionId: 300, timestampMs: 2_000, taskScreenName: "abc400_c", score: 300, status: "AC" },
+  ]);
+  assert.equal(watermark.hasPendingVerdict, true);
+  assert.equal(watermark.latestSubmissionId, null);
+
+  const fetchedPages = [];
+  const client = createAtCoderClient({
+    fetchImpl: async (url) => {
+      fetchedPages.push(url);
+      return { ok: true, status: 200, text: async () => url };
+    },
+    parseHtml: (html) => html,
+    parseSubmissions: (url) => ({
+      submissions: url.includes("page=1")
+        ? [
+            {
+              submissionId: 301,
+              timestampMs: 3_000,
+              taskScreenName: "abc400_e",
+              score: 500,
+              status: "AC",
+            },
+          ]
+        : [
+            {
+              submissionId: 300,
+              timestampMs: 2_000,
+              taskScreenName: "abc400_c",
+              score: 300,
+              status: "AC",
+            },
+          ],
+      hasNextPage: url.includes("page=1"),
+      userRatingClass: null,
+    }),
+  });
+
+  let result = null;
+  await client.fetchContestOutOfContestSubmissions("abc400", ["friend2"], 1_000, {
+    getUserWatermark: () => watermark,
+    onUserFetched(_username, res) {
+      result = res;
+    },
+  });
+
+  assert.equal(fetchedPages.length, 2);
+  assert.equal(result.incremental, false);
+  assert.equal(result.submissions.length, 2);
 });

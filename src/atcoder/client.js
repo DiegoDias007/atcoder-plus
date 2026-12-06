@@ -1,4 +1,80 @@
-import { parseSubmissionsDocument, parseUserProfileDocument } from "./parsers.js";
+import {
+  extractSubmissionId,
+  parseSubmissionsDocument,
+  parseUserProfileDocument,
+} from "./parsers.js";
+
+const PENDING_VERDICTS = new Set(["WJ", "WR", ""]);
+
+/**
+ * Compute a delta-pagination watermark from a user's cached out-of-contest submissions.
+ * If any cached submission has a pending verdict (`WJ`/`WR`), marks `hasPendingVerdict: true`
+ * so the next fetch refreshes without stopping early.
+ */
+export function computeSubmissionWatermark(submissions) {
+  if (!Array.isArray(submissions) || submissions.length === 0) {
+    return { latestSubmissionId: null, latestTimestampMs: null, hasPendingVerdict: false };
+  }
+
+  let latestSubmissionId = null;
+  let latestTimestampMs = null;
+
+  for (const sub of submissions) {
+    if (!sub) continue;
+    if (PENDING_VERDICTS.has(sub.status || "")) {
+      return { latestSubmissionId: null, latestTimestampMs: null, hasPendingVerdict: true };
+    }
+    const subId =
+      typeof sub.submissionId === "number"
+        ? sub.submissionId
+        : extractSubmissionId(sub.submissionUrl);
+    if (subId != null && (latestSubmissionId == null || subId > latestSubmissionId)) {
+      latestSubmissionId = subId;
+    }
+    if (
+      typeof sub.timestampMs === "number" &&
+      (latestTimestampMs == null || sub.timestampMs > latestTimestampMs)
+    ) {
+      latestTimestampMs = sub.timestampMs;
+    }
+  }
+
+  return { latestSubmissionId, latestTimestampMs, hasPendingVerdict: false };
+}
+
+/**
+ * Merge newly fetched delta submissions with previously cached submissions,
+ * deduplicating by submissionId (or fallback tuple) and ordering newest-first.
+ */
+export function mergeSubmissions(freshSubmissions, cachedSubmissions) {
+  const merged = [];
+  const seen = new Set();
+
+  const add = (sub) => {
+    if (!sub) return;
+    const subId =
+      typeof sub.submissionId === "number"
+        ? sub.submissionId
+        : extractSubmissionId(sub.submissionUrl);
+    const dedupKey =
+      subId != null
+        ? `id:${subId}`
+        : `ts:${sub.timestampMs}|${sub.taskScreenName}|${sub.status}|${sub.score}|${sub.submissionUrl || ""}`;
+    if (seen.has(dedupKey)) return;
+    seen.add(dedupKey);
+    merged.push(subId != null && sub.submissionId == null ? { ...sub, submissionId: subId } : sub);
+  };
+
+  for (const sub of freshSubmissions || []) add(sub);
+  for (const sub of cachedSubmissions || []) add(sub);
+
+  merged.sort((a, b) => {
+    if (b.timestampMs !== a.timestampMs) return b.timestampMs - a.timestampMs;
+    return (b.submissionId || 0) - (a.submissionId || 0);
+  });
+
+  return merged;
+}
 
 const DEFAULT_UPSOLVE_CACHE_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_PROFILE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -266,16 +342,29 @@ export function createAtCoderClient({
     return resp;
   }
 
-  async function fetchUserOutOfContestSubmissions(contestId, username, endTimeMs) {
+  async function fetchUserOutOfContestSubmissions(
+    contestId,
+    username,
+    endTimeMs,
+    { stopAtSubmissionId = null, stopAtTimestampMs = null } = {}
+  ) {
     const collected = [];
     let discoveredRatingClass = null;
+    const incremental = stopAtSubmissionId != null || stopAtTimestampMs != null;
+    let reachedWatermark = false;
 
     for (let page = 1; page <= maxPagesPerUser; page++) {
       const url = `/contests/${encodeURIComponent(contestId)}/submissions?f.User=${encodeURIComponent(username)}&page=${page}`;
       const resp = await fetchWithRetry(url);
       if (!resp.ok) {
         if (page === 1) {
-          return { ok: false, submissions: [], userRatingClass: null };
+          return {
+            ok: false,
+            submissions: [],
+            userRatingClass: null,
+            incremental,
+            reachedWatermark: false,
+          };
         }
         break;
       }
@@ -290,6 +379,24 @@ export function createAtCoderClient({
 
       let reachedContestPeriod = false;
       for (const sub of submissions) {
+        const subId =
+          typeof sub.submissionId === "number"
+            ? sub.submissionId
+            : extractSubmissionId(sub.submissionUrl);
+
+        if (stopAtSubmissionId != null && subId != null && subId <= stopAtSubmissionId) {
+          reachedWatermark = true;
+          break;
+        }
+        if (
+          stopAtSubmissionId == null &&
+          stopAtTimestampMs != null &&
+          sub.timestampMs <= stopAtTimestampMs
+        ) {
+          reachedWatermark = true;
+          break;
+        }
+
         if (sub.timestampMs > endTimeMs) {
           collected.push(sub);
         } else {
@@ -297,23 +404,31 @@ export function createAtCoderClient({
         }
       }
 
-      if (reachedContestPeriod || !hasNextPage) {
+      if (reachedWatermark || reachedContestPeriod || !hasNextPage) {
         break;
       }
     }
 
-    return { ok: true, submissions: collected, userRatingClass: discoveredRatingClass };
+    return {
+      ok: true,
+      submissions: collected,
+      userRatingClass: discoveredRatingClass,
+      incremental,
+      reachedWatermark,
+    };
   }
 
   /**
    * Fetch out-of-contest submissions for all targetUsers using a concurrent worker pool.
-   * Calls `onUserFetched(username, { ok, submissions, userRatingClass })` as each user completes.
+   * Calls `onUserFetched(username, { ok, submissions, userRatingClass, incremental, reachedWatermark })`
+   * as each user completes. When `getUserWatermark(username)` returns a settled watermark,
+   * pagination stops early once previously cached submissions are reached.
    */
   async function fetchContestOutOfContestSubmissions(
     contestId,
     targetUsers,
     endTimeMs,
-    { onUserFetched } = {}
+    { onUserFetched, getUserWatermark } = {}
   ) {
     let nextIndex = 0;
 
@@ -321,7 +436,20 @@ export function createAtCoderClient({
       while (nextIndex < targetUsers.length) {
         const username = targetUsers[nextIndex++];
         try {
-          const result = await fetchUserOutOfContestSubmissions(contestId, username, endTimeMs);
+          const watermark = getUserWatermark ? getUserWatermark(username) : null;
+          const stopOptions =
+            watermark && !watermark.hasPendingVerdict
+              ? {
+                  stopAtSubmissionId: watermark.latestSubmissionId ?? null,
+                  stopAtTimestampMs: watermark.latestTimestampMs ?? null,
+                }
+              : {};
+          const result = await fetchUserOutOfContestSubmissions(
+            contestId,
+            username,
+            endTimeMs,
+            stopOptions
+          );
           if (onUserFetched && result.ok) {
             onUserFetched(username, result);
           }

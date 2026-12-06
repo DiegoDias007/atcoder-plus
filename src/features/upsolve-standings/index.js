@@ -1,3 +1,4 @@
+import { computeSubmissionWatermark, mergeSubmissions } from "../../atcoder/client.js";
 import { parseContestEndTimeFromDom } from "../../atcoder/parsers.js";
 import { collectFavoriteUserGroups, isFavoritesOnlyActive } from "../../atcoder/standings-dom.js";
 import { aggregateUserUpsolves, buildTargetUsers, sortUpsolveRows } from "./aggregate.js";
@@ -167,17 +168,26 @@ export function createUpsolveStandingsFeature({
 
     try {
       await client.fetchContestOutOfContestSubmissions(contestId, usersToFetch, endTimeMs, {
-        onUserFetched(username, { submissions, userRatingClass }) {
+        getUserWatermark(username) {
+          const cached = userSubmissionsByKey.get(username.toLowerCase());
+          if (!cached || cached.submissions.length === 0) return null;
+          return computeSubmissionWatermark(cached.submissions);
+        },
+        onUserFetched(username, { submissions, userRatingClass, incremental }) {
           const key = username.toLowerCase();
-          const effectiveRatingClass =
-            userRatingClass || userSubmissionsByKey.get(key)?.userRatingClass || null;
+          const prevEntry = userSubmissionsByKey.get(key);
+          const mergedSubmissions =
+            incremental && prevEntry
+              ? mergeSubmissions(submissions, prevEntry.submissions)
+              : submissions;
+          const effectiveRatingClass = userRatingClass || prevEntry?.userRatingClass || null;
           userSubmissionsByKey.set(key, {
             username,
-            submissions,
+            submissions: mergedSubmissions,
             userRatingClass: effectiveRatingClass,
           });
           client.writeContestUserUpsolveCache(contestId, username, {
-            submissions,
+            submissions: mergedSubmissions,
             userRatingClass: effectiveRatingClass,
           });
 
@@ -186,7 +196,7 @@ export function createUpsolveStandingsFeature({
           }
 
           const allowedTasks = taskScreenNames.length > 0 ? new Set(taskScreenNames) : null;
-          const item = aggregateUserUpsolves(username, submissions, endTimeMs, allowedTasks);
+          const item = aggregateUserUpsolves(username, mergedSubmissions, endTimeMs, allowedTasks);
           const isActive = Boolean(item?.hasAnyActivity);
           if (isActive || activeBeforeFetch.has(key)) {
             rebuildUpsolveRows(endTimeMs, taskScreenNames);

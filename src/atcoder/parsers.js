@@ -25,6 +25,18 @@ export function extractTaskScreenName(href) {
 }
 
 /**
+ * Extract the numeric submission ID from a submission href like:
+ *   "/contests/abc400/submissions/12345678"
+ */
+export function extractSubmissionId(href) {
+  if (typeof href !== "string") return null;
+  const match = href.match(/\/submissions\/(\d+)/);
+  if (!match) return null;
+  const id = Number.parseInt(match[1], 10);
+  return Number.isSafeInteger(id) ? id : null;
+}
+
+/**
  * Parse an AtCoder submissions page Document into structured submission records.
  *
  * Expected columns in AtCoder's submissions table:
@@ -79,8 +91,10 @@ export function parseSubmissionsDocument(doc) {
 
     const detailLink = row.querySelector('a[href*="/submissions/"]');
     const submissionUrl = detailLink ? detailLink.getAttribute("href") : null;
+    const submissionId = extractSubmissionId(submissionUrl);
 
     submissions.push({
+      submissionId,
       timestampMs,
       taskScreenName,
       score: Number.isFinite(score) ? score : 0,
