@@ -99,7 +99,7 @@ test("aggregateUserUpsolves filters strictly after endTime and computes scores a
   assert.equal(agg.hasAnyActivity, true);
   assert.equal(agg.totalScore, 400);
   assert.equal(agg.solvedCount, 1);
-  assert.equal(agg.totalWrong, 3); // 2 before AC on D + 1 on E
+  assert.equal(agg.totalWrong, 2); // Only wrong attempts before AC on solved task D; unsolved E is excluded
   assert.equal(agg.taskResults.abc400_a, undefined);
   assert.deepEqual(agg.taskResults.abc400_d, {
     accepted: true,
@@ -136,6 +136,31 @@ test("aggregateUserUpsolves returns hasAnyActivity=false when only CE or in-cont
   assert.equal(agg.hasAnyActivity, false);
   assert.equal(agg.totalScore, 0);
   assert.equal(agg.solvedCount, 0);
+});
+
+test("aggregateUserUpsolves keeps totalWrong at 0 when user only has unsolved attempts", () => {
+  const endTimeMs = Date.parse("2026-04-12T22:40:00+09:00");
+  const submissions = [
+    {
+      timestampMs: Date.parse("2026-04-12T22:50:00+09:00"),
+      taskScreenName: "abc400_f",
+      score: 0,
+      status: "WA",
+    },
+    {
+      timestampMs: Date.parse("2026-04-12T22:55:00+09:00"),
+      taskScreenName: "abc400_f",
+      score: 0,
+      status: "TLE",
+    },
+  ];
+
+  const agg = Logic.aggregateUserUpsolves("friend3", submissions, endTimeMs, null);
+  assert.equal(agg.hasAnyActivity, true);
+  assert.equal(agg.totalScore, 0);
+  assert.equal(agg.solvedCount, 0);
+  assert.equal(agg.totalWrong, 0);
+  assert.equal(agg.taskResults.abc400_f.wrongCount, 2);
 });
 
 test("sortUpsolveRows orders by totalScore desc, solvedCount desc, totalWrong asc, username asc", () => {

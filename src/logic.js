@@ -38,11 +38,13 @@ export function buildTargetUsers(favorites, currentUser) {
  *   - `wrongCount = number of non-AC, non-CE/WJ submissions after `endTimeMs`
  *     that occurred BEFORE the earliest out-of-contest AC.
  *   - `submissionUrl = URL of the highest-scoring (or earliest) out-of-contest AC.
+ * - `totalWrong` sums only wrong attempts on accepted problems (matching AtCoder's
+ *   standings penalty display next to Score).
  * - Otherwise, if the user has non-CE/WJ attempts after `endTimeMs`:
  *   - `accepted = false`
  *   - `score = 0`
  *   - `wrongCount = total non-CE/WJ out-of-contest attempts`
- *   - `submissionUrl = URL of the latest out-of-contest attempt.
+ *   - `submissionUrl = URL of the latest out-of-contest attempt.`
  */
 export function aggregateUserUpsolves(username, submissions, endTimeMs, allowedTaskSet) {
   const outOfContest = (submissions || []).filter((sub) => {
@@ -120,7 +122,6 @@ export function aggregateUserUpsolves(username, submissions, endTimeMs, allowedT
           wrongCount: wrongAttempts,
           submissionUrl: latestSub ? latestSub.submissionUrl || null : null,
         };
-        totalWrong += wrongAttempts;
         hasAnyActivity = true;
       }
     }
