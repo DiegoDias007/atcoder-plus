@@ -37,18 +37,6 @@ tr.au-upsolve-row > td.standings-username {
   margin-right: 3px;
 }
 
-a.au-cell-link {
-  display: inline-block;
-  text-decoration: none;
-  padding: 0 3px;
-  border-radius: 3px;
-}
-
-a.au-cell-link:hover {
-  background-color: rgba(0, 0, 0, 0.05);
-  text-decoration: none;
-}
-
 a.au-submissions-link {
   display: inline-flex;
   align-items: center;
