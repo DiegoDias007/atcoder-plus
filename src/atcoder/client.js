@@ -48,8 +48,37 @@ export function createAtCoderClient({
     return `au_upsolve_v3_${contestId}`;
   }
 
+  function getTasksStatusCacheKey(contestId) {
+    return `au_tasks_status_v1_${contestId}`;
+  }
+
   function getProfileCacheKey(username) {
     return `au_user_profile_v1_${username.toLowerCase()}`;
+  }
+
+  function readTasksStatusCache(contestId) {
+    if (!sessionStorageImpl) return null;
+    try {
+      const raw = sessionStorageImpl.getItem(getTasksStatusCacheKey(contestId));
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || !parsed.statuses || typeof parsed.statuses !== "object") return null;
+      return parsed.statuses;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function writeTasksStatusCache(contestId, statuses) {
+    if (!sessionStorageImpl) return;
+    try {
+      sessionStorageImpl.setItem(
+        getTasksStatusCacheKey(contestId),
+        JSON.stringify({ savedAt: nowImpl(), statuses })
+      );
+    } catch (_) {
+      // Ignore storage quota errors
+    }
   }
 
   function readContestUpsolvesCache(contestId, targetUsers) {
@@ -211,10 +240,46 @@ export function createAtCoderClient({
     return request;
   }
 
+  /**
+   * Fetch the logged-in user's submissions for a contest via `/submissions/me`.
+   * Returns `null` if the user is not logged in or the request fails.
+   * Stops pagination early if `stopWhen(collected)` returns true.
+   */
+  async function fetchMyContestSubmissions(contestId, { maxPages = 10, stopWhen } = {}) {
+    const collected = [];
+
+    for (let page = 1; page <= maxPages; page++) {
+      const url = `/contests/${encodeURIComponent(contestId)}/submissions/me?page=${page}`;
+      const resp = await fetchWithRetry(url);
+      if (!resp.ok) {
+        return page === 1 ? null : collected;
+      }
+      if (typeof resp.url === "string" && resp.url.includes("/login")) {
+        return null;
+      }
+
+      const html = await resp.text();
+      const doc = parseHtml(html);
+      const { submissions, hasNextPage } = parseSubmissions(doc);
+      if (submissions.length === 0) break;
+
+      collected.push(...submissions);
+
+      if (!hasNextPage || stopWhen?.(collected)) {
+        break;
+      }
+    }
+
+    return collected;
+  }
+
   return {
     readContestUpsolvesCache,
     writeContestUpsolvesCache,
+    readTasksStatusCache,
+    writeTasksStatusCache,
     fetchContestOutOfContestSubmissions,
+    fetchMyContestSubmissions,
     readCachedUserProfile,
     fetchUserProfile,
   };

@@ -1,0 +1,15 @@
+tr.au-task-ac > td {
+  background-color: #dff0d8 !important;
+}
+
+table.table-hover > tbody > tr.au-task-ac:hover > td {
+  background-color: #d0e9c6 !important;
+}
+
+tr.au-task-attempted > td {
+  background-color: #f2dede !important;
+}
+
+table.table-hover > tbody > tr.au-task-attempted:hover > td {
+  background-color: #ebcccc !important;
+}

@@ -6,6 +6,7 @@ import {
 } from "./atcoder/standings-dom.js";
 import { createPageContext } from "./bridge/page-context.js";
 import { syncSolvedColumn } from "./features/solved-column/index.js";
+import { mountTasksStatusFeature } from "./features/tasks-status/index.js";
 import { createUpsolveStandingsFeature } from "./features/upsolve-standings/index.js";
 
 function matchStandingsRoute(pathname) {
@@ -14,6 +15,14 @@ function matchStandingsRoute(pathname) {
   return {
     contestId: match[1],
     isVirtualStandings: match[3] === "virtual",
+  };
+}
+
+function matchTasksRoute(pathname) {
+  const match = pathname.match(/^\/contests\/([^/]+)\/tasks\/?$/);
+  if (!match) return null;
+  return {
+    contestId: match[1],
   };
 }
 
@@ -69,6 +78,13 @@ function boot() {
   const standingsRoute = matchStandingsRoute(window.location.pathname);
   if (standingsRoute) {
     mountStandingsFeatures(standingsRoute);
+    return;
+  }
+
+  const tasksRoute = matchTasksRoute(window.location.pathname);
+  if (tasksRoute) {
+    const client = createAtCoderClient();
+    mountTasksStatusFeature({ contestId: tasksRoute.contestId, client });
   }
 }
 

@@ -112,3 +112,47 @@ test("AtCoder client deduplicates and caches user profile fetches in localStorag
   assert.deepEqual(second, first);
   assert.deepEqual(third, first);
 });
+
+test("AtCoder client fetches /submissions/me pages and stops early when stopWhen is satisfied", async () => {
+  const fetchedPages = [];
+  const client = createAtCoderClient({
+    fetchImpl: async (url) => {
+      fetchedPages.push(url);
+      return { ok: true, status: 200, url, text: async () => url };
+    },
+    parseHtml: (html) => html,
+    parseSubmissions: (url) => {
+      if (url.includes("page=1")) {
+        return {
+          submissions: [{ timestampMs: 2000, taskScreenName: "abc400_a", status: "AC" }],
+          hasNextPage: true,
+        };
+      }
+      return {
+        submissions: [{ timestampMs: 1000, taskScreenName: "abc400_b", status: "AC" }],
+        hasNextPage: true,
+      };
+    },
+  });
+
+  const subs = await client.fetchMyContestSubmissions("abc400", {
+    stopWhen: (all) => all.length >= 2,
+  });
+
+  assert.equal(fetchedPages.length, 2);
+  assert.equal(subs.length, 2);
+});
+
+test("AtCoder client returns null from fetchMyContestSubmissions when redirected to login", async () => {
+  const client = createAtCoderClient({
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      url: "https://atcoder.jp/login?continue=...",
+      text: async () => "<html>login</html>",
+    }),
+  });
+
+  const subs = await client.fetchMyContestSubmissions("abc400");
+  assert.equal(subs, null);
+});
