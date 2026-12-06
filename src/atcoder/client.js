@@ -79,10 +79,13 @@ export function mergeSubmissions(freshSubmissions, cachedSubmissions) {
 const DEFAULT_UPSOLVE_CACHE_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_PROFILE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_MAX_CACHED_CONTESTS = 30;
-const DEFAULT_MAX_CONCURRENCY = 6;
+const DEFAULT_MAX_CONCURRENCY = 10;
+const DEFAULT_MIN_CONCURRENCY = 2;
 const DEFAULT_PROFILE_CONCURRENCY = 4;
 const DEFAULT_MAX_PAGES_PER_USER = 5;
 const DEFAULT_RATE_LIMIT_BACKOFF_MS = 600;
+const DEFAULT_MAX_RATE_LIMIT_RETRIES = 3;
+const MAX_RETRY_AFTER_MS = 5_000;
 const UPSOLVE_CONTEST_CACHE_PREFIX = "au_upsolve_contest_v1_";
 const UPSOLVE_CACHE_INDEX_KEY = "au_upsolve_index_v1";
 const UPSOLVE_ACTIVITY_KEY = "au_upsolve_activity_v1";
@@ -99,9 +102,115 @@ function defaultParseHtml(html) {
   return parser.parseFromString(html, "text/html");
 }
 
+function parseRetryAfterMs(resp) {
+  const raw = resp?.headers?.get?.("Retry-After");
+  if (!raw) return 0;
+  const seconds = Number.parseFloat(raw);
+  if (!Number.isFinite(seconds) || seconds <= 0) return 0;
+  return Math.min(MAX_RETRY_AFTER_MS, Math.round(seconds * 1000));
+}
+
+/**
+ * AIMD adaptive concurrency limiter with shared 429 cooldown.
+ * Starts at `maxConcurrency` (exploiting HTTP/2 multiplexing), halves concurrency
+ * on HTTP 429 with jittered exponential backoff, and recovers additively after
+ * sustained clean responses.
+ */
+function createAdaptiveLimiter({
+  maxConcurrency,
+  minConcurrency,
+  baseBackoffMs,
+  sleepImpl,
+  nowImpl,
+  randomImpl,
+}) {
+  let limit = Math.max(1, maxConcurrency);
+  const floor = Math.max(1, Math.min(minConcurrency, limit));
+  let inFlight = 0;
+  let consecutiveSuccesses = 0;
+  let cooldownPromise = null;
+  let cooldownEndMs = 0;
+  const waiters = [];
+
+  function wakeWaiters() {
+    while (inFlight < limit && waiters.length > 0) {
+      const next = waiters.shift();
+      inFlight += 1;
+      next();
+    }
+  }
+
+  async function run(fn) {
+    while (true) {
+      if (cooldownPromise) {
+        await cooldownPromise;
+        continue;
+      }
+
+      if (inFlight < limit) {
+        inFlight += 1;
+      } else {
+        await new Promise((resolve) => waiters.push(resolve));
+        if (cooldownPromise) {
+          inFlight = Math.max(0, inFlight - 1);
+          const activeCooldown = cooldownPromise;
+          await activeCooldown;
+          wakeWaiters();
+          continue;
+        }
+      }
+
+      try {
+        return await fn();
+      } finally {
+        inFlight = Math.max(0, inFlight - 1);
+        wakeWaiters();
+      }
+    }
+  }
+
+  function onSuccess() {
+    consecutiveSuccesses += 1;
+    if (limit < maxConcurrency && consecutiveSuccesses >= limit * 2) {
+      limit += 1;
+      consecutiveSuccesses = 0;
+      wakeWaiters();
+    }
+  }
+
+  function onRateLimit(attempt, resp) {
+    limit = Math.max(floor, Math.floor(limit / 2));
+    consecutiveSuccesses = 0;
+    const jitter = 0.85 + 0.3 * randomImpl();
+    const computedMs = Math.round(baseBackoffMs * 2 ** attempt * jitter);
+    const delayMs = Math.max(computedMs, parseRetryAfterMs(resp));
+    const targetEnd = nowImpl() + delayMs;
+
+    if (!cooldownPromise || targetEnd > cooldownEndMs) {
+      cooldownEndMs = targetEnd;
+      const p = Promise.resolve(sleepImpl(delayMs)).then(() => {
+        if (cooldownPromise === p) {
+          cooldownPromise = null;
+          cooldownEndMs = 0;
+        }
+      });
+      cooldownPromise = p;
+    }
+
+    return cooldownPromise;
+  }
+
+  return {
+    run,
+    onSuccess,
+    onRateLimit,
+    getLimit: () => limit,
+  };
+}
+
 /**
  * Deep AtCoder HTTP + caching client.
- * Handles submission pagination, concurrent worker pooling, HTTP 429 retry,
+ * Handles submission pagination, adaptive HTTP/2 concurrency pooling, AIMD HTTP 429 retry,
  * persistent per-user contest upsolve caching (LRU), and 24-hour user profile caching.
  */
 export function createAtCoderClient({
@@ -113,9 +222,12 @@ export function createAtCoderClient({
   localStorageImpl = typeof localStorage !== "undefined" ? localStorage : null,
   sleepImpl = defaultSleep,
   nowImpl = () => Date.now(),
+  randomImpl = Math.random,
   maxConcurrency = DEFAULT_MAX_CONCURRENCY,
+  minConcurrency = DEFAULT_MIN_CONCURRENCY,
   maxPagesPerUser = DEFAULT_MAX_PAGES_PER_USER,
   rateLimitBackoffMs = DEFAULT_RATE_LIMIT_BACKOFF_MS,
+  maxRateLimitRetries = DEFAULT_MAX_RATE_LIMIT_RETRIES,
   upsolveCacheTtlMs = DEFAULT_UPSOLVE_CACHE_TTL_MS,
   profileCacheTtlMs = DEFAULT_PROFILE_CACHE_TTL_MS,
   maxCachedContests = DEFAULT_MAX_CACHED_CONTESTS,
@@ -123,6 +235,14 @@ export function createAtCoderClient({
   const profileInFlight = new Map();
   const contestCacheMemory = new Map();
   let activityMemory = null;
+  const limiter = createAdaptiveLimiter({
+    maxConcurrency,
+    minConcurrency,
+    baseBackoffMs: rateLimitBackoffMs,
+    sleepImpl,
+    nowImpl,
+    randomImpl,
+  });
 
   function getContestCacheKey(contestId) {
     return `${UPSOLVE_CONTEST_CACHE_PREFIX}${contestId}`;
@@ -423,10 +543,18 @@ export function createAtCoderClient({
   }
 
   async function fetchWithRetry(url) {
-    let resp = await fetchImpl(url, { credentials: "same-origin" });
-    if (resp.status === 429) {
-      await sleepImpl(rateLimitBackoffMs);
-      resp = await fetchImpl(url, { credentials: "same-origin" });
+    let resp = null;
+    for (let attempt = 0; attempt <= maxRateLimitRetries; attempt++) {
+      resp = await limiter.run(() => fetchImpl(url, { credentials: "same-origin" }));
+      if (resp.status !== 429) {
+        if (resp.ok) {
+          limiter.onSuccess();
+        }
+        return resp;
+      }
+      if (attempt < maxRateLimitRetries) {
+        await limiter.onRateLimit(attempt, resp);
+      }
     }
     return resp;
   }
@@ -652,5 +780,6 @@ export function createAtCoderClient({
     readCachedUserProfile,
     fetchUserProfile,
     fetchUserProfiles,
+    getConcurrencyLimit: () => limiter.getLimit(),
   };
 }

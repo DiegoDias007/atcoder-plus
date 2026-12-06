@@ -329,3 +329,61 @@ test("AtCoder client records upsolve activity per user with deduplicated contest
   assert.deepEqual(stats.friend2, { hitContests: ["abc400", "abc401"], lastHitAt: 7_000 });
   assert.equal(stats.quiet, undefined);
 });
+
+test("AtCoder client applies AIMD concurrency backoff across multiple 429s and recovers additively", async () => {
+  const sleepDelays = [];
+  let page1Attempts = 0;
+
+  const client = createAtCoderClient({
+    maxConcurrency: 10,
+    minConcurrency: 2,
+    rateLimitBackoffMs: 500,
+    maxRateLimitRetries: 3,
+    randomImpl: () => 0.5, // jitter = 1.0 exactly
+    sleepImpl: async (ms) => {
+      sleepDelays.push(ms);
+    },
+    fetchImpl: async (url) => {
+      if (url.includes("f.User=bursty")) {
+        page1Attempts++;
+        if (page1Attempts <= 2) {
+          return { ok: false, status: 429, text: async () => "" };
+        }
+      }
+      return { ok: true, status: 200, text: async () => url };
+    },
+    parseHtml: (html) => html,
+    parseSubmissions: () => ({
+      submissions: [
+        {
+          submissionId: 10,
+          timestampMs: 2_000,
+          taskScreenName: "abc400_a",
+          score: 100,
+          status: "AC",
+        },
+      ],
+      hasNextPage: false,
+      userRatingClass: null,
+    }),
+  });
+
+  assert.equal(client.getConcurrencyLimit(), 10);
+
+  // First user hits two consecutive 429s: 10 -> 5 (500ms) -> 2 (1000ms), then succeeds on attempt 3
+  const fetched = new Map();
+  await client.fetchContestOutOfContestSubmissions("abc400", ["bursty"], 1_000, {
+    onUserFetched(username, res) {
+      fetched.set(username, res);
+    },
+  });
+
+  assert.equal(page1Attempts, 3);
+  assert.deepEqual(sleepDelays, [500, 1000]);
+  assert.equal(fetched.get("bursty").submissions.length, 1);
+  assert.equal(client.getConcurrencyLimit(), 2);
+
+  // Next clean requests should additively recover concurrency (need 2*2=4 successes to go 2->3)
+  await client.fetchContestOutOfContestSubmissions("abc400", ["u1", "u2", "u3", "u4"], 1_000);
+  assert.equal(client.getConcurrencyLimit(), 3);
+});
