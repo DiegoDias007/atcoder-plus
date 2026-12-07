@@ -30,7 +30,7 @@ Visualize solved problems by AtCoder difficulty tier right on the profile page.
 
 Browse any user's recent and historical submissions right from their profile page with sortable columns and pagination.
 
-![AtCoder Plus Profile Submissions Tab](docs/images/user-submissions.jpg)
+![AtCoder Plus Profile Submissions Tab](docs/images/user-submissions.png)
 
 ## Build and Install (Chrome)
 
