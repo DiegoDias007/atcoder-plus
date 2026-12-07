@@ -16,6 +16,7 @@ export function mountProblemRatingsFeature({ urlHandle, problemsClient, doc = do
   if (!username) return null;
 
   let activeController = null;
+  let isLoading = false;
   let latestSolvedRecord = problemsClient.readCachedSolvedProblems(username);
   let latestModels = problemsClient.readCachedProblemModels();
 
@@ -58,12 +59,12 @@ export function mountProblemRatingsFeature({ urlHandle, problemsClient, doc = do
 
     // Paint cached data immediately only if we already have a complete snapshot;
     // otherwise wait until all submissions and problem models finish loading.
-    paint({ loading: !hasCompleteCache, error: null });
+    isLoading = !hasCompleteCache;
+    paint({ loading: isLoading, error: null });
 
-    let isFetching = !hasCompleteCache;
     const markFetching = () => {
-      if (activeController !== controller || isFetching) return;
-      isFetching = true;
+      if (activeController !== controller || isLoading) return;
+      isLoading = true;
       paint({ loading: true, error: null });
     };
 
@@ -89,6 +90,7 @@ export function mountProblemRatingsFeature({ urlHandle, problemsClient, doc = do
         latestSolvedRecord = solvedResult.record;
       }
 
+      isLoading = false;
       const ok = Boolean(modelsResult?.ok && solvedResult?.ok);
       paint({
         loading: false,
@@ -98,6 +100,7 @@ export function mountProblemRatingsFeature({ urlHandle, problemsClient, doc = do
       if (err?.name === "AbortError" || activeController !== controller) {
         return;
       }
+      isLoading = false;
       paint({
         loading: false,
         error: "Could not load problem ratings from AtCoder Problems API.",
@@ -105,12 +108,22 @@ export function mountProblemRatingsFeature({ urlHandle, problemsClient, doc = do
     }
   }
 
+  const unsubscribe = problemsClient.subscribeUser?.(username, () => {
+    const fresh = problemsClient.readCachedSolvedProblems(username);
+    if (!fresh) return;
+    latestSolvedRecord = fresh;
+    if (!isLoading) {
+      paint({ loading: false, error: null });
+    }
+  });
+
   loadData({ forceRefresh: false });
 
   return {
     username,
     destroy: () => {
       activeController?.abort();
+      unsubscribe?.();
       view.destroy();
     },
   };

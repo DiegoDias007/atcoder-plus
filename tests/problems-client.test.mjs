@@ -239,3 +239,289 @@ test("problems client enforces LRU eviction when maxCachedUsers is exceeded", as
   assert.ok(client.readCachedActivity("bob"));
   assert.ok(client.readCachedActivity("charlie"));
 });
+
+test("unified store deduplicates concurrent profile feature fetches and serializes requests with pacing", async () => {
+  const storage = createMemoryStorage();
+  let nowMs = Date.UTC(2026, 11, 6, 12, 0, 0);
+  const nowSec = Math.floor(nowMs / 1000);
+  const yearAgo = nowSec - 365 * 86400;
+  const twoYearsAgo = nowSec - 730 * 86400;
+
+  let activeRequests = 0;
+  let maxConcurrentRequests = 0;
+  const dispatchTimes = [];
+  const fetchedFromSeconds = [];
+
+  const allSubs = [
+    {
+      id: 1,
+      epoch_second: twoYearsAgo + 100,
+      problem_id: "abc200_a",
+      contest_id: "abc200",
+      result: "AC",
+    },
+    {
+      id: 2,
+      epoch_second: yearAgo + 100,
+      problem_id: "abc350_a",
+      contest_id: "abc350",
+      result: "AC",
+    },
+    {
+      id: 3,
+      epoch_second: nowSec - 3600,
+      problem_id: "abc400_a",
+      contest_id: "abc400",
+      result: "AC",
+    },
+  ];
+
+  const client = createProblemsClient({
+    localStorageImpl: storage,
+    nowImpl: () => nowMs,
+    pageDelayMs: 1000,
+    sleepImpl: async (ms) => {
+      nowMs += ms;
+    },
+    toDateKey: utcDateKey,
+    fetchJsonImpl: async (url) => {
+      activeRequests += 1;
+      maxConcurrentRequests = Math.max(maxConcurrentRequests, activeRequests);
+      dispatchTimes.push(nowMs);
+      await Promise.resolve();
+      activeRequests -= 1;
+
+      if (url.includes("/user/ac_rank")) {
+        return { ok: true, status: 200, data: { count: 3, rank: 10 } };
+      }
+      const fromSec = Number(new URL(url).searchParams.get("from_second"));
+      fetchedFromSeconds.push(fromSec);
+      return {
+        ok: true,
+        status: 200,
+        data: allSubs.filter((s) => s.epoch_second >= fromSec),
+      };
+    },
+  });
+
+  // Launch Heatmap (last 1y) and Problem Ratings (all-time [0, now)) concurrently
+  const [heatmapRes, ratingsRes] = await Promise.all([
+    client.ensureRangeLoaded("tourist", { startSec: yearAgo, endSec: nowSec + 1 }),
+    client.ensureAllTimeSolvedProblemsLoaded("tourist"),
+  ]);
+
+  assert.equal(heatmapRes.ok, true);
+  assert.equal(ratingsRes.ok, true);
+  assert.equal(maxConcurrentRequests, 1, "API requests must be strictly serialized");
+  for (let i = 1; i < dispatchTimes.length; i++) {
+    assert.ok(
+      dispatchTimes[i] - dispatchTimes[i - 1] >= 1000,
+      "consecutive API requests must respect pageDelayMs pacing"
+    );
+  }
+  assert.deepEqual(ratingsRes.record.problemIds.sort(), ["abc200_a", "abc350_a", "abc400_a"]);
+
+  // Opening Submissions tab right after makes 0 extra network requests!
+  const beforeSubsCount = fetchedFromSeconds.length;
+  const subsRes = await client.ensureRecentUserSubmissionsLoaded("tourist", { minCount: 25 });
+  assert.equal(subsRes.fromCache, true);
+  assert.equal(fetchedFromSeconds.length, beforeSubsCount);
+  assert.deepEqual(
+    subsRes.record.submissions.map((s) => s.id),
+    [3, 2, 1]
+  );
+  assert.equal(subsRes.record.oldestLoadedSecond, 0);
+});
+
+test("0-submission user refreshes cleanly on forceRefresh and WJ submissions refresh from earliest pending", async () => {
+  const storage = createMemoryStorage();
+  let nowMs = 1_700_005_000 * 1000;
+  let serverSubs = [];
+  const requestedFrom = [];
+
+  const client = createProblemsClient({
+    localStorageImpl: storage,
+    nowImpl: () => nowMs,
+    pageDelayMs: 0,
+    fetchJsonImpl: async (url) => {
+      const fromSec = Number(new URL(url).searchParams.get("from_second"));
+      requestedFrom.push(fromSec);
+      return {
+        ok: true,
+        status: 200,
+        data: serverSubs.filter((s) => s.epoch_second >= fromSec),
+      };
+    },
+  });
+
+  // Initial load for a brand-new 0-submission user
+  const initial = await client.ensureRecentUserSubmissionsLoaded("newbie", { minCount: 25 });
+  assert.equal(initial.ok, true);
+  assert.equal(initial.record.submissions.length, 0);
+  assert.equal(initial.record.oldestLoadedSecond, 0);
+
+  // User makes two submissions: an older WJ and a newer AC
+  const pendingEpoch = 1_700_005_000 + 100;
+  const newerEpoch = pendingEpoch + 3600;
+  nowMs = (newerEpoch + 60) * 1000;
+  serverSubs = [
+    { id: 10, epoch_second: pendingEpoch, problem_id: "abc400_a", result: "WJ" },
+    { id: 11, epoch_second: newerEpoch, problem_id: "abc400_b", result: "AC" },
+  ];
+
+  // Clicking Refresh MUST fetch instead of sticking at 0 submissions
+  const refreshed1 = await client.ensureRecentUserSubmissionsLoaded("newbie", {
+    minCount: 25,
+    forceRefresh: true,
+  });
+  assert.equal(refreshed1.ok, true);
+  assert.equal(refreshed1.record.submissions.length, 2);
+
+  // Now pending submission settles to AC; forceRefresh must reach back to pendingEpoch (>10min before newerEpoch)
+  serverSubs = [
+    { id: 10, epoch_second: pendingEpoch, problem_id: "abc400_a", result: "AC" },
+    { id: 11, epoch_second: newerEpoch, problem_id: "abc400_b", result: "AC" },
+  ];
+  const refreshed2 = await client.ensureRecentUserSubmissionsLoaded("newbie", {
+    minCount: 25,
+    forceRefresh: true,
+  });
+  assert.equal(refreshed2.ok, true);
+  assert.ok(requestedFrom[requestedFrom.length - 1] <= pendingEpoch);
+  const sub10 = refreshed2.record.submissions.find((s) => s.id === 10);
+  assert.equal(sub10.result, "AC");
+});
+
+test("page cap avoids marking uncovered holes as complete and loadOlder preserves savedAt", async () => {
+  const storage = createMemoryStorage();
+  let nowMs = 1_700_010_000 * 1000;
+  const nowSec = Math.floor(nowMs / 1000);
+
+  // Build 1100 submissions: 10 recent (last 30d), 1090 older (around 100 days ago)
+  const oldBase = nowSec - 100 * 86400;
+  const dataset = [];
+  for (let i = 0; i < 1090; i++) {
+    dataset.push({ id: 1 + i, epoch_second: oldBase + i * 10, problem_id: `p_${i}`, result: "AC" });
+  }
+  for (let i = 0; i < 10; i++) {
+    dataset.push({
+      id: 2000 + i,
+      epoch_second: nowSec - 3600 + i * 10,
+      problem_id: `r_${i}`,
+      result: "AC",
+    });
+  }
+
+  const client = createProblemsClient({
+    localStorageImpl: storage,
+    nowImpl: () => nowMs,
+    pageDelayMs: 0,
+    maxPagesPerGap: 1, // Force page cap after 1 page (500 items)
+    fetchJsonImpl: async (url) => {
+      const fromSec = Number(new URL(url).searchParams.get("from_second"));
+      return {
+        ok: true,
+        status: 200,
+        data: dataset.filter((s) => s.epoch_second >= fromSec).slice(0, 500),
+      };
+    },
+  });
+
+  // Load recent 30d (10 items -> completes in 1 page)
+  const first = await client.ensureRecentUserSubmissionsLoaded("heavy", { minCount: 5 });
+  assert.equal(first.ok, true);
+  assert.equal(first.record.submissions.length, 10);
+  const savedAtAfterHead = first.record.savedAt;
+  const oldestAfterHead = first.record.oldestLoadedSecond;
+
+  // Advance clock and load older -> hits maxPagesPerGap (1 page = 500 of 1090 older items)
+  nowMs += 5 * 60 * 1000;
+  const older = await client.loadOlderUserSubmissions("heavy", { targetAdditional: 25 });
+  assert.equal(older.ok, false, "hitting maxPagesPerGap before gapEnd must not claim ok=true");
+  assert.equal(older.record.complete, false);
+  assert.equal(
+    older.record.oldestLoadedSecond,
+    oldestAfterHead,
+    "oldestLoadedSecond must not skip across an uncovered hole"
+  );
+  assert.equal(
+    older.record.savedAt,
+    savedAtAfterHead,
+    "loadOlderUserSubmissions must not advance head savedAt"
+  );
+});
+
+test("preload hydrates compact user submissions from async chrome.storage.local", async () => {
+  const backingMap = new Map();
+  const mockChromeStorage = {
+    get(keys, cb) {
+      const out = {};
+      for (const k of keys) {
+        if (backingMap.has(k)) out[k] = backingMap.get(k);
+      }
+      setTimeout(() => cb(out), 0);
+    },
+    set(items, cb) {
+      for (const [k, v] of Object.entries(items)) {
+        backingMap.set(k, v);
+      }
+      setTimeout(() => cb(), 0);
+    },
+    remove(keys, cb) {
+      for (const k of keys) backingMap.delete(k);
+      setTimeout(() => cb(), 0);
+    },
+  };
+
+  const nowMs = 1_700_005_000 * 1000;
+  const client1 = createProblemsClient({
+    chromeStorage: mockChromeStorage,
+    nowImpl: () => nowMs,
+    pageDelayMs: 0,
+    fetchJsonImpl: async () => ({
+      ok: true,
+      status: 200,
+      data: [
+        {
+          id: 99,
+          epoch_second: 1_700_004_000,
+          problem_id: "abc400_c",
+          contest_id: "abc400",
+          language: "C++",
+          point: 300,
+          length: 500,
+          result: "AC",
+          execution_time: 12,
+        },
+      ],
+    }),
+  });
+
+  await client1.preload("alice");
+  await client1.ensureRecentUserSubmissionsLoaded("alice", { minCount: 1 });
+  // Let async persist chain flush
+  await new Promise((r) => setTimeout(r, 20));
+
+  // New client instance (simulating page reload) hydrates synchronously after preload()
+  let networkCalls = 0;
+  const client2 = createProblemsClient({
+    chromeStorage: mockChromeStorage,
+    nowImpl: () => nowMs,
+    pageDelayMs: 0,
+    fetchJsonImpl: async () => {
+      networkCalls += 1;
+      return { ok: true, status: 200, data: [] };
+    },
+  });
+
+  await client2.preload("alice");
+  const cached = client2.readCachedUserSubmissions("alice");
+  assert.ok(cached);
+  assert.equal(cached.submissions.length, 1);
+  assert.equal(cached.submissions[0].id, 99);
+  assert.equal(cached.submissions[0].problem_id, "abc400_c");
+
+  const res = await client2.ensureRecentUserSubmissionsLoaded("alice", { minCount: 1 });
+  assert.equal(res.fromCache, true);
+  assert.equal(networkCalls, 0);
+});

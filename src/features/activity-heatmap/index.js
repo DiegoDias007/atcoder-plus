@@ -69,6 +69,7 @@ export function mountActivityHeatmapFeature({
 
   let currentSelection = LAST_YEAR_SELECTION;
   let activeController = null;
+  let isLoading = false;
   let latestRecord = problemsClient.readCachedActivity(username);
 
   const view = createActivityHeatmapView({
@@ -121,6 +122,7 @@ export function mountActivityHeatmapFeature({
     const { fetchStartSec, fetchEndSec } = getWindowBounds(selection, nowDate);
 
     // Paint cached data immediately (SWR) without flickering a spinner on cache hits
+    isLoading = false;
     paint({ loading: false, error: null });
 
     try {
@@ -132,6 +134,7 @@ export function mountActivityHeatmapFeature({
         signal: controller.signal,
         onFetchStart: () => {
           if (activeController !== controller) return;
+          isLoading = true;
           paint({ loading: true, error: null });
         },
         onProgress: (partialRecord) => {
@@ -142,6 +145,7 @@ export function mountActivityHeatmapFeature({
       });
 
       if (activeController !== controller) return;
+      isLoading = false;
       latestRecord = result.record;
       if (!result.fromCache || !result.ok) {
         paint({
@@ -153,6 +157,7 @@ export function mountActivityHeatmapFeature({
       if (err?.name === "AbortError" || activeController !== controller) {
         return;
       }
+      isLoading = false;
       paint({
         loading: false,
         error: "Could not load activity from AtCoder Problems API.",
@@ -160,12 +165,22 @@ export function mountActivityHeatmapFeature({
     }
   }
 
+  const unsubscribe = problemsClient.subscribeUser?.(username, () => {
+    const fresh = problemsClient.readCachedActivity(username);
+    if (!fresh) return;
+    latestRecord = fresh;
+    if (!isLoading) {
+      paint({ loading: false, error: null });
+    }
+  });
+
   loadForSelection(currentSelection, { forceRefresh: false });
 
   return {
     username,
     destroy: () => {
       activeController?.abort();
+      unsubscribe?.();
       view.destroy();
     },
   };
