@@ -8,6 +8,7 @@ import {
   parseAtCoderTimestamp,
   parseSubmissionsDocument,
   parseUserProfileDocument,
+  sliceMainContainerHtml,
 } from "../src/atcoder/parsers.js";
 
 test("parseAtCoderTimestamp parses JST and ISO formats accurately", () => {
@@ -188,4 +189,14 @@ test("parseSubmissionsDocument parses rows, CE colspan rows, and numbered pagina
     },
   };
   assert.equal(parseSubmissionsDocument(lastPageDoc, { currentPage: 2 }).hasNextPage, false);
+});
+
+test("sliceMainContainerHtml strips head, navbar, and footer before DOMParser", () => {
+  const html =
+    '<html><head><script>big()</script></head><body><nav>menu</nav><div id="main-container" class="container"><table><tr></tr></table></div><footer>foot</footer></body></html>';
+  assert.equal(
+    sliceMainContainerHtml(html),
+    '<div id="main-container" class="container"><table><tr></tr></table></div>'
+  );
+  assert.equal(sliceMainContainerHtml("<div>plain</div>"), "<div>plain</div>");
 });

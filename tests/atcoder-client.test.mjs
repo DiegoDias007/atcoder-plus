@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   computeSubmissionWatermark,
   createAtCoderClient,
+  getAdaptiveUpsolveTtlMs,
   mergeSubmissions,
 } from "../src/atcoder/client.js";
 
@@ -611,4 +612,69 @@ test("AtCoder client bounds user profile cache with LRU eviction", async () => {
   assert.equal(local.hasKey("au_user_profile_v2_alice"), false);
   assert.equal(local.hasKey("au_user_profile_v2_bob"), true);
   assert.equal(local.hasKey("au_user_profile_v2_charlie"), true);
+});
+
+test("AtCoder client applies age-adaptive upsolve TTL and batches deferred writes", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const now = 100 * DAY;
+  assert.equal(getAdaptiveUpsolveTtlMs(now - 3600_000, now, 300_000), 300_000);
+  assert.equal(getAdaptiveUpsolveTtlMs(now - 2 * DAY, now, 300_000), 30 * 60 * 1000);
+  assert.equal(getAdaptiveUpsolveTtlMs(now - 10 * DAY, now, 300_000), 2 * 60 * 60 * 1000);
+  assert.equal(getAdaptiveUpsolveTtlMs(now - 45 * DAY, now, 300_000), DAY);
+
+  let sets = 0;
+  const store = new Map();
+  const local = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => {
+      sets += 1;
+      store.set(k, String(v));
+    },
+    removeItem: (k) => store.delete(k),
+  };
+
+  let cur = now;
+  const client = createAtCoderClient({ localStorageImpl: local, nowImpl: () => cur });
+  for (let i = 0; i < 10; i++) {
+    client.writeContestUserUpsolveCache(
+      "abc100",
+      `u${i}`,
+      {
+        submissions: [
+          {
+            submissionId: 100 + i,
+            timestampMs: now - 40 * DAY,
+            taskScreenName: "abc100_a",
+            score: 100,
+            status: "AC",
+            submissionUrl: `/contests/abc100/submissions/${100 + i}`,
+          },
+        ],
+        userRatingClass: "user-cyan",
+      },
+      { deferPersist: true }
+    );
+    client.recordUpsolveActivity(`u${i}`, "abc100", true, { deferPersist: true });
+  }
+  assert.equal(sets, 0, "deferred writes must not hit localStorage before flush");
+  client.flushContestCache("abc100");
+  assert.equal(sets, 3, "flush persists contest store, LRU index, and activity once");
+
+  // 12 hours later, a 45-day-old contest is still fresh under 24h adaptive TTL
+  cur += 12 * 60 * 60 * 1000;
+  const cached = client.readContestUserUpsolvesCache("abc100", ["u0"], {
+    endTimeMs: now - 45 * DAY,
+  });
+  assert.deepEqual(cached.freshUsers, ["u0"]);
+  assert.equal(
+    cached.entries.get("u0").submissions[0].submissionUrl,
+    "/contests/abc100/submissions/100"
+  );
+
+  // forceStale (F5 reload) still marks it stale for SWR
+  const reloaded = client.readContestUserUpsolvesCache("abc100", ["u0"], {
+    endTimeMs: now - 45 * DAY,
+    forceStale: true,
+  });
+  assert.deepEqual(reloaded.staleUsers, ["u0"]);
 });
