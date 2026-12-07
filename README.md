@@ -59,31 +59,43 @@ npm run format     # Auto-format files with Biome
 
 ```text
 src/
-├── main.js                         # Route matcher and feature loader
-├── background.js                   # MV3 service worker proxying AtCoder Problems API calls
+├── background.js                   # MV3 service worker with payload projection, ETag 304 cache, and dedup
+├── entries/
+│   ├── standings.js                # Standings route entry point
+│   ├── tasks.js                    # Contest tasks route entry point
+│   └── profile.js                  # User profile route entry point
 ├── styles/
-│   └── main.css                    # Entry stylesheet bundling feature CSS
+│   ├── standings.css               # Standings feature CSS bundle
+│   ├── tasks.css                   # Tasks feature CSS bundle
+│   └── profile.css                 # Profile feature CSS bundle
+├── shared/
+│   └── dom.js                      # Shared DOM, SVG, and tooltip helpers
+├── storage/
+│   ├── kv-store.js                 # chrome.storage.local / localStorage KV adapter
+│   └── lru.js                      # Bounded LRU persistence helper
 ├── bridge/
 │   ├── page-bridge.js              # MAIN-world bridge reading AtCoder globals
 │   └── page-context.js             # Bridge subscription and reload detection
 ├── atcoder/
 │   ├── parsers.js                  # Pure HTML/timestamp parsers
 │   ├── client.js                   # Worker-pool fetcher, 429 retry, and caches
-│   ├── problems-client.js          # AtCoder Problems API client with 12h incremental cache
+│   ├── problems-client.js          # AtCoder Problems API client with compact incremental cache
 │   └── standings-dom.js            # Standings DOM helpers, style harvester, observer
 └── features/
     ├── activity-heatmap/           # User profile activity heatmap (JS + CSS)
     ├── problem-ratings/            # User profile problem ratings bar chart (JS + CSS)
     ├── solved-column/              # Solved count column feature (JS + CSS)
     ├── tasks-status/               # Tasks page accent bar + verdict badges with hover tooltips (JS + CSS)
-    └── upsolve-standings/          # Continuous upsolved rows feature (JS + CSS)
+    ├── upsolve-standings/          # Continuous upsolved rows feature (JS + CSS)
+    └── user-submissions/           # User profile Submissions tab (JS + CSS)
 ```
 
 ## How It Works
 
-- Runs at `document_end`, reads your logged-in AtCoder handle, favorites list, Favorites Only state, and contest end time via the MAIN-world bridge (`src/bridge/page-bridge.js`), and waits until AtCoder's standings table (`#standings-tbody`) renders before starting any upsolve network requests so AtCoder's own `standings/json` load is never rate-limited.
-- Persists per-user contest upsolve submissions in a bounded LRU `localStorage` cache (5-minute freshness TTL) with stale-while-revalidate: cached rows paint immediately as soon as the table mounts while stale or missing users revalidate in the background.
+- Loads route-scoped minified JS and CSS bundles per page (`standings`, `tasks`, `profile`) at `document_end`.
+- On standings pages, reads your logged-in AtCoder handle, favorites list, Favorites Only state, and contest end time via the MAIN-world bridge (`src/bridge/page-bridge.js`), and waits until AtCoder's standings table (`#standings-tbody`) renders before starting any upsolve network requests so AtCoder's own `standings/json` load is never rate-limited.
+- Persists per-user contest upsolve submissions in a bounded LRU `localStorage` cache with batched writes and an age-adaptive freshness TTL (5 minutes for contests under 24 hours old, up to 24 hours for contests older than 30 days) with stale-while-revalidate on reload: cached rows paint immediately as soon as the table mounts while stale or missing users revalidate in the background.
 - Fetches out-of-contest submissions from `/contests/<contest_id>/submissions?f.User=<handle>` using a paced AIMD adaptive concurrency pool (default 3 workers with 250ms minimum launch spacing, halving concurrency down to 1 with jittered exponential backoff up to 3 retries on HTTP 429 and ignoring pre-429 in-flight responses during recovery), prioritizing the logged-in user and recently active upsolvers first, and using per-user submission ID watermarks to stop pagination early during refreshes (falling back to a full pass if any cached verdict is `WJ`/`WR`).
 - Filters strictly to submissions after `endTime`, computes per-task upsolve scores and wrong-attempt counts (excluding `CE`, `WJ`, and `WR`, and counting score penalties only on accepted tasks to match AtCoder standings), and defers uncached non-participant `/users/<handle>` profile hydration (cached 24 hours in `localStorage`) until submission fetches finish and the standings table is harvested.
 - On `/contests/<contest_id>/tasks`, paints cached task statuses immediately from `sessionStorage` and revalidates in the background via `/contests/<contest_id>/submissions/me` (stopping pagination early once all tasks are accepted).
-- On `/users/<handle>`, loads the user's activity and solved problem ratings from the AtCoder Problems API v3 (`kenkoooo.com`) via the MV3 background service worker, caching results in `localStorage` with a 12-hour freshness TTL and incremental delta refreshes.
+- On `/users/<handle>`, loads activity, problem ratings (lazy-loaded near the viewport via `IntersectionObserver`), and submissions from the AtCoder Problems API v3 (`kenkoooo.com`) through the MV3 background service worker with pre-IPC payload projection, `ETag`/`304` conditional caching, and cross-tab request deduplication, caching string-table compacted user data in `chrome.storage.local` with a 12-hour freshness TTL and incremental delta refreshes.
