@@ -16,13 +16,23 @@
       "world": "MAIN"
     },
     {
-      "matches": [
-        "https://atcoder.jp/contests/*/standings*",
-        "https://atcoder.jp/contests/*/tasks*",
-        "https://atcoder.jp/users/*"
-      ],
-      "js": ["content.js"],
-      "css": ["styles.css"],
+      "matches": ["https://atcoder.jp/contests/*/standings*"],
+      "js": ["standings.js"],
+      "css": ["standings-styles.css"],
+      "run_at": "document_end",
+      "world": "ISOLATED"
+    },
+    {
+      "matches": ["https://atcoder.jp/contests/*/tasks*"],
+      "js": ["tasks.js"],
+      "css": ["tasks-styles.css"],
+      "run_at": "document_end",
+      "world": "ISOLATED"
+    },
+    {
+      "matches": ["https://atcoder.jp/users/*"],
+      "js": ["profile.js"],
+      "css": ["profile-styles.css"],
       "run_at": "document_end",
       "world": "ISOLATED"
     }

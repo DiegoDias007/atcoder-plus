@@ -15,13 +15,18 @@ async function copyManifest() {
 
 const buildOptions = {
   entryPoints: {
-    content: path.join(rootDir, "src", "main.js"),
+    standings: path.join(rootDir, "src", "entries", "standings.js"),
+    tasks: path.join(rootDir, "src", "entries", "tasks.js"),
+    profile: path.join(rootDir, "src", "entries", "profile.js"),
     "page-bridge": path.join(rootDir, "src", "bridge", "page-bridge.js"),
     background: path.join(rootDir, "src", "background.js"),
-    styles: path.join(rootDir, "src", "styles", "main.css"),
+    "standings-styles": path.join(rootDir, "src", "styles", "standings.css"),
+    "tasks-styles": path.join(rootDir, "src", "styles", "tasks.css"),
+    "profile-styles": path.join(rootDir, "src", "styles", "profile.css"),
   },
   outdir: distDir,
   bundle: true,
+  minify: true,
   format: "iife",
   target: ["chrome114"],
   charset: "utf8",
