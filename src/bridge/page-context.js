@@ -3,20 +3,31 @@ const CONTENT_SOURCE = "atcoder-upsolve-content";
 
 function detectPageReload() {
   try {
-    const navEntries = performance.getEntriesByType?.("navigation");
-    if (navEntries && navEntries.length > 0) {
-      return navEntries[0].type === "reload";
-    }
-    return performance.navigation?.type === 1;
-  } catch (_) {
+    const nav = performance.getEntriesByType?.("navigation");
+    return nav?.length > 0 ? nav[0].type === "reload" : performance.navigation?.type === 1;
+  } catch {
     return false;
   }
 }
 
-/**
- * Manages communication with the MAIN-world page bridge and tracks
- * reload state and context readiness behind a small subscription interface.
- */
+function sameStringArray(a, b) {
+  if (a === b) return true;
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function sameContext(a, b) {
+  return (
+    a.contestScreenName === b.contestScreenName &&
+    a.userScreenName === b.userScreenName &&
+    a.startTimeMs === b.startTimeMs &&
+    a.endTimeMs === b.endTimeMs &&
+    a.vueFavOnly === b.vueFavOnly &&
+    sameStringArray(a.favorites, b.favorites)
+  );
+}
+
 export function createPageContext(contestId, { readyTimeoutMs = 400 } = {}) {
   let context = {
     contestScreenName: contestId || null,
@@ -31,41 +42,37 @@ export function createPageContext(contestId, { readyTimeoutMs = 400 } = {}) {
   const pageReload = detectPageReload();
   const listeners = new Set();
 
-  function notify() {
-    for (const listener of listeners) {
-      listener(context);
-    }
-  }
-
-  function requestRefresh() {
+  const notify = () => {
+    for (const fn of listeners) fn(context);
+  };
+  const requestRefresh = () => {
     window.postMessage({ source: CONTENT_SOURCE, type: "REQUEST_CONTEXT" }, window.location.origin);
-  }
+  };
 
   function handleMessage(event) {
     if (event.source !== window || event.origin !== window.location.origin) return;
     const data = event.data;
     if (!data || data.source !== BRIDGE_SOURCE || data.type !== "CONTEXT") return;
-
     const payload = data.payload || {};
-    contextReceived = true;
-    context = {
+    const next = {
       ...context,
       ...payload,
       contestScreenName: payload.contestScreenName || contestId || null,
     };
+    const first = !contextReceived;
+    contextReceived = true;
+    if (!first && sameContext(context, next)) return;
+    context = next;
     notify();
   }
 
   window.addEventListener("message", handleMessage);
-
-  // Fallback timer in case the MAIN-world bridge is delayed
   const readyTimer = setTimeout(() => {
     if (!contextReceived) {
       contextWaitExpired = true;
       notify();
     }
   }, readyTimeoutMs);
-
   requestRefresh();
 
   return {
@@ -73,9 +80,9 @@ export function createPageContext(contestId, { readyTimeoutMs = 400 } = {}) {
     isReady: () => contextReceived || contextWaitExpired,
     isPageReload: () => pageReload,
     requestRefresh,
-    onChange(listener) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
+    onChange(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
     },
     destroy() {
       clearTimeout(readyTimer);

@@ -3,7 +3,6 @@ import test from "node:test";
 import {
   aggregateUserUpsolves,
   buildTargetUsers,
-  getRatingColorClass,
   prioritizeTargetUsers,
   sortUpsolveRows,
 } from "../src/features/upsolve-standings/aggregate.js";
@@ -224,16 +223,4 @@ test("sortUpsolveRows orders by solvedCount desc, totalScore desc, totalWrong as
     sorted.map((r) => r.username),
     ["alice", "friend7", "bob", "friend2", "DiegoDias007", "friend6"]
   );
-});
-
-test("getRatingColorClass maps AtCoder rating tiers correctly", () => {
-  assert.equal(getRatingColorClass(0), "user-unrated");
-  assert.equal(getRatingColorClass(399), "user-gray");
-  assert.equal(getRatingColorClass(799), "user-brown");
-  assert.equal(getRatingColorClass(1199), "user-green");
-  assert.equal(getRatingColorClass(1599), "user-cyan");
-  assert.equal(getRatingColorClass(1999), "user-blue");
-  assert.equal(getRatingColorClass(2399), "user-yellow");
-  assert.equal(getRatingColorClass(2799), "user-orange");
-  assert.equal(getRatingColorClass(2800), "user-red");
 });

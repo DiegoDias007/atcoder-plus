@@ -5,130 +5,85 @@ export function getStandingsTable(doc = document) {
     doc.getElementById("standings-tbody") ||
     doc.querySelector("#vue-standings table tbody") ||
     doc.querySelector("table.table-bordered tbody");
-  if (!tbody) return null;
-  const table = tbody.closest("table");
-  if (!table) return null;
-  return { table, tbody };
+  const table = tbody?.closest("table");
+  return tbody && table ? { table, tbody } : null;
 }
 
-/**
- * Inspect the <thead> row to locate the Score column, existing Solved header,
- * and ordered taskScreenNames.
- */
 export function inspectTableHeader(table) {
   const headerRow = table.querySelector("thead tr");
   if (!headerRow) return null;
-
-  const ths = Array.from(headerRow.children).filter((el) => el.tagName === "TH");
+  const ths = [];
   let scoreIndex = -1;
   let solvedHeaderEl = null;
   const tasks = [];
 
-  for (let i = 0; i < ths.length; i++) {
-    const th = ths[i];
-    if (th.dataset.auCol === "solved") {
-      solvedHeaderEl = th;
+  for (const el of headerRow.children) {
+    if (el.tagName !== "TH") continue;
+    const i = ths.length;
+    ths.push(el);
+    if (el.dataset.auCol === "solved") {
+      solvedHeaderEl = el;
       continue;
     }
-    const text = (th.textContent || "").trim().toLowerCase();
+    const text = (el.textContent || "").trim().toLowerCase();
     if (scoreIndex === -1 && (text === "score" || text === "得点" || text.startsWith("score"))) {
       scoreIndex = i;
       continue;
     }
-    const taskLink = th.querySelector('a[href*="/tasks/"]');
-    if (taskLink) {
-      const taskScreenName = extractTaskScreenName(taskLink.getAttribute("href") || "");
-      if (taskScreenName) {
-        tasks.push(taskScreenName);
-      }
-    }
+    const taskLink = el.querySelector('a[href*="/tasks/"]');
+    const name = taskLink ? extractTaskScreenName(taskLink.getAttribute("href") || "") : null;
+    if (name) tasks.push(name);
   }
 
-  if (scoreIndex === -1 && ths.length >= 3) {
-    scoreIndex = 2;
-  }
-
+  if (scoreIndex === -1 && ths.length >= 3) scoreIndex = 2;
   return { headerRow, ths, scoreIndex, solvedHeaderEl, tasks };
 }
 
-/**
- * Detect if a native row in #standings-tbody is a non-participant favorite row
- * (Rank "-", User name, and a single <td colspan="N">-</td> spanning Score + tasks).
- */
 export function isNonParticipantRow(row) {
-  if (!row || row.dataset.auUpsolve) return false;
-  const cells = Array.from(row.children).filter((el) => el.tagName === "TD");
-  return cells.length === 3 && (cells[2].colSpan || 1) > 1;
-}
-
-/**
- * Detect if a row is a summary/footer row placed inside tbody (e.g. "First Acceptance"
- * or "Accepted / Tried" where the first cell has colspan >= 2).
- */
-export function isSummaryRow(row) {
-  const firstCell = row?.firstElementChild;
-  return Boolean(firstCell && (firstCell.colSpan || 1) >= 2);
-}
-
-/**
- * Determine whether AtCoder's "Favorites Only" mode is currently active.
- */
-export function isFavoritesOnlyActive(tbody, vueFavOnly) {
-  if (typeof vueFavOnly === "boolean") {
-    return vueFavOnly;
+  if (!row || row.dataset?.auUpsolve) return false;
+  let tdCount = 0;
+  let thirdTd = null;
+  for (const el of row.children) {
+    if (el.tagName !== "TD") continue;
+    tdCount++;
+    if (tdCount === 3) thirdTd = el;
+    else if (tdCount > 3) return false;
   }
+  return tdCount === 3 && (thirdTd.colSpan || 1) > 1;
+}
 
-  // Fallback 1: check Customize panel checkbox labeled Show favs only / Favorites Only / お気に入りのみ
+export function isSummaryRow(row) {
+  return Boolean(row?.firstElementChild && (row.firstElementChild.colSpan || 1) >= 2);
+}
+
+export function isFavoritesOnlyActive(tbody, vueFavOnly) {
+  if (typeof vueFavOnly === "boolean") return vueFavOnly;
   if (typeof document !== "undefined") {
-    const labels = document.querySelectorAll("#vue-standings label");
-    for (const label of labels) {
+    for (const label of document.querySelectorAll("#vue-standings label")) {
       const text = (label.textContent || "").trim().toLowerCase();
-      if (
-        text.includes("show favs only") ||
-        text.includes("favs only") ||
-        text.includes("favorites only") ||
-        text.includes("fav only") ||
-        text.includes("お気に入りのみ")
-      ) {
-        const checkbox = label.querySelector('input[type="checkbox"]');
-        if (checkbox) return checkbox.checked;
+      if (/favs? only|favorites only|お気に入りのみ/.test(text)) {
+        const cb = label.querySelector('input[type="checkbox"]');
+        if (cb) return cb.checked;
       }
     }
   }
-
-  // Fallback 2: presence of non-participant favorite rows in tbody
   if (tbody) {
-    for (const row of tbody.children) {
-      if (isNonParticipantRow(row)) return true;
-    }
+    for (const row of tbody.children) if (isNonParticipantRow(row)) return true;
   }
-
   return false;
 }
 
-/**
- * Collect native favorite usernames currently rendered in tbody, split into
- * contest participants and non-participants.
- */
 export function collectFavoriteUserGroups(tbody) {
   const participants = [];
   const nonParticipants = [];
   if (!tbody) return { participants, nonParticipants };
-
   for (const row of tbody.children) {
     if (row.tagName !== "TR" || row.dataset.auUpsolve || isSummaryRow(row)) continue;
-    const userLink = row.querySelector('a[href^="/users/"]');
-    const name = userLink
-      ? (userLink.textContent || "").trim()
-      : (row.children[1]?.textContent || "").trim();
+    const link = row.querySelector('a[href^="/users/"]');
+    const name = ((link ? link.textContent : row.children[1]?.textContent) || "").trim();
     if (!name || name === "-") continue;
-    if (isNonParticipantRow(row)) {
-      nonParticipants.push(name);
-    } else {
-      participants.push(name);
-    }
+    (isNonParticipantRow(row) ? nonParticipants : participants).push(name);
   }
-
   return { participants, nonParticipants };
 }
 
@@ -138,73 +93,67 @@ function captureDashTemplate(cell) {
   let innerNode = null;
   if (firstEl && (firstEl.textContent || "").trim() === "-") {
     innerNode = firstEl.cloneNode(true);
-    if (innerNode.tagName === "P") {
-      innerNode.classList.add("au-result-line");
-    }
+    if (innerNode.tagName === "P") innerNode.classList.add("au-result-line");
   }
   let color = null;
   try {
     color = window.getComputedStyle(firstEl || cell).color || null;
-  } catch (_) {
-    // Ignore computed style errors in non-browser environments
-  }
-  return {
-    className: cell.className,
-    innerNode,
-    color,
-  };
+  } catch {}
+  return { className: cell.className, innerNode, color };
 }
 
-function pickPreferredRatingClass(incoming, existing) {
-  if (incoming && incoming !== "user-unrated") return incoming;
-  if (existing && existing !== "user-unrated") return existing;
-  return incoming || existing || null;
-}
+const pickRating = (inc, cur) =>
+  inc && inc !== "user-unrated" ? inc : cur && cur !== "user-unrated" ? cur : inc || cur || null;
 
-/**
- * Harvests native AtCoder standings styles, user decorations (flags, chevrons,
- * rating colors), self-row classes, dash cell templates, and hover search icon
- * from live DOM rows so injected UI stays visually indistinguishable from AtCoder.
- */
 export function createNativeStyleHarvester() {
   const userMeta = new Map();
+  const harvestedRows = new WeakSet();
   let selfRowClasses = [];
   let nativeSearchIconNode = null;
   const dashTemplates = { result: null, rank: null };
+  let version = 0;
 
   function mergeUserMeta(username, patch) {
     if (!username || !patch) return;
     const key = username.toLowerCase();
     const prev = userMeta.get(key) || {};
-    userMeta.set(key, {
+    const next = {
       displayName: patch.displayName || prev.displayName || username,
-      ratingClass: pickPreferredRatingClass(patch.ratingClass, prev.ratingClass),
+      ratingClass: pickRating(patch.ratingClass, prev.ratingClass),
       flagSrc: patch.flagSrc || prev.flagSrc || null,
       iconSrc: patch.iconSrc || prev.iconSrc || null,
       harvestedFromParticipant: Boolean(
         patch.harvestedFromParticipant || prev.harvestedFromParticipant
       ),
-    });
+    };
+    if (
+      prev.displayName !== next.displayName ||
+      prev.ratingClass !== next.ratingClass ||
+      prev.flagSrc !== next.flagSrc ||
+      prev.iconSrc !== next.iconSrc ||
+      prev.harvestedFromParticipant !== next.harvestedFromParticipant
+    ) {
+      userMeta.set(key, next);
+      version++;
+    }
   }
 
   function harvest(tbody, currentUserScreenName) {
     if (!tbody) return;
-    const rows = tbody.querySelectorAll("tr:not([data-au-upsolve])");
     const currentUserKey = currentUserScreenName?.toLowerCase() || null;
 
-    for (const row of rows) {
+    for (const row of tbody.children) {
+      if (row.tagName !== "TR" || row.dataset?.auUpsolve || harvestedRows.has(row)) continue;
+      harvestedRows.add(row);
+
       const nonParticipant = isNonParticipantRow(row);
       const summary = isSummaryRow(row);
 
       if (!dashTemplates.rank && nonParticipant) {
-        const rankCell = row.querySelector("td.standings-rank");
-        const tpl = captureDashTemplate(rankCell);
-        if (tpl) dashTemplates.rank = tpl;
+        dashTemplates.rank = captureDashTemplate(row.querySelector("td.standings-rank"));
       }
-
       if (!dashTemplates.result && !nonParticipant && !summary) {
-        const resultCells = row.querySelectorAll("td.standings-result");
-        for (const cell of resultCells) {
+        for (const cell of row.querySelectorAll("td.standings-result")) {
           if (cell.dataset.auCol === "solved" || (cell.colSpan || 1) > 1) continue;
           const tpl = captureDashTemplate(cell);
           if (tpl) {
@@ -213,47 +162,44 @@ export function createNativeStyleHarvester() {
           }
         }
       }
-
       if (!nativeSearchIconNode && !nonParticipant && !summary) {
-        const subLink = row.querySelector('a[href*="/submissions"][href*="f.User="]');
-        const iconEl = subLink?.firstElementChild;
-        if (iconEl) {
-          nativeSearchIconNode = iconEl.cloneNode(true);
-        }
+        const iconEl = row.querySelector(
+          'a[href*="/submissions"][href*="f.User="]'
+        )?.firstElementChild;
+        if (iconEl) nativeSearchIconNode = iconEl.cloneNode(true);
       }
 
       const userLink = row.querySelector('a[href^="/users/"]');
-      if (!userLink) continue;
-      const username = (userLink.textContent || "").trim();
+      const username = (userLink?.textContent || "").trim();
       if (!username) continue;
-      const key = username.toLowerCase();
 
-      if (currentUserKey && key === currentUserKey && row.classList.length > 0) {
+      if (currentUserKey && username.toLowerCase() === currentUserKey && row.classList.length > 0) {
         const nativeClasses = Array.from(row.classList).filter((c) => !c.startsWith("au-"));
-        if (nativeClasses.length > 0) {
+        if (nativeClasses.length > 0 && nativeClasses.join(" ") !== selfRowClasses.join(" ")) {
           selfRowClasses = nativeClasses;
+          version++;
         }
       }
 
       const colorSpan = userLink.querySelector("span[class*='user-']");
-      const rawRatingClass = colorSpan
+      const rawRating = colorSpan
         ? Array.from(colorSpan.classList).find((c) => c.startsWith("user-")) || null
         : null;
-      // Non-participant rows on AtCoder always render as plain black (`user-unrated`);
-      // treat that as unknown so hydrated profile colors are never masked or overwritten.
-      const ratingClass =
-        nonParticipant && rawRatingClass === "user-unrated" ? null : rawRatingClass;
       const userCell = userLink.closest("td") || row;
-      const flagImg = userCell.querySelector('img[src*="/flag/"], img[src*="/flag32/"]');
-      const flagSrc = normalizeStandingsFlagSrc(flagImg ? flagImg.getAttribute("src") : null);
-      const iconImg = userCell.querySelector(
-        'img[class*="user-rating-stage"], img[src*="/assets/user/"], img[src*="crown"]'
+      const flagSrc = normalizeStandingsFlagSrc(
+        userCell.querySelector('img[src*="/flag/"], img[src*="/flag32/"]')?.getAttribute("src") ||
+          null
       );
-      const iconSrc = iconImg ? iconImg.getAttribute("src") : null;
+      const iconSrc =
+        userCell
+          .querySelector(
+            'img[class*="user-rating-stage"], img[src*="/assets/user/"], img[src*="crown"]'
+          )
+          ?.getAttribute("src") || null;
 
       mergeUserMeta(username, {
         displayName: username,
-        ratingClass,
+        ratingClass: nonParticipant && rawRating === "user-unrated" ? null : rawRating,
         flagSrc,
         iconSrc,
         harvestedFromParticipant: !nonParticipant && !summary,
@@ -264,42 +210,33 @@ export function createNativeStyleHarvester() {
   return {
     harvest,
     mergeUserMeta,
-    getUserMeta: (username) => userMeta.get(username.toLowerCase()) || null,
+    getVersion: () => version,
+    getUserMeta: (u) => userMeta.get(u.toLowerCase()) || null,
     getSelfRowClasses: () => selfRowClasses,
     getDashTemplate: (kind) => dashTemplates[kind] || null,
     getSearchIconNode: () => nativeSearchIconNode,
   };
 }
 
-/**
- * Observes AtCoder's Vue standings container with built-in mutation re-entry
- * protection and requestAnimationFrame coalescing.
- */
 export function createStandingsObserver({ onDomMutation, onRender }) {
   let isMutating = false;
   let renderScheduled = false;
-
   const vueRoot = document.getElementById("vue-standings") || document.body;
   const observer = vueRoot
     ? new MutationObserver(() => {
         if (isMutating) return;
-        if (onDomMutation) onDomMutation();
+        onDomMutation?.();
         schedule();
       })
     : null;
-
-  if (observer && vueRoot) {
-    observer.observe(vueRoot, { childList: true, subtree: true });
-  }
+  observer?.observe(vueRoot, { childList: true, subtree: true });
 
   function runMutating(fn) {
     isMutating = true;
     try {
       return fn();
     } finally {
-      if (observer) {
-        observer.takeRecords();
-      }
+      observer?.takeRecords();
       isMutating = false;
     }
   }
@@ -313,9 +250,5 @@ export function createStandingsObserver({ onDomMutation, onRender }) {
     });
   }
 
-  function destroy() {
-    if (observer) observer.disconnect();
-  }
-
-  return { runMutating, schedule, destroy };
+  return { runMutating, schedule, destroy: () => observer?.disconnect() };
 }

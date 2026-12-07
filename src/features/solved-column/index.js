@@ -3,135 +3,121 @@ import {
   isNonParticipantRow,
   isSummaryRow,
 } from "../../atcoder/standings-dom.js";
+import { el } from "../../shared/dom.js";
 
 function syncFooterRowSolvedCell(row, scoreIndex) {
   if (row.querySelector('td[data-au-col="solved"]')) return;
-
-  const cells = Array.from(row.children).filter((el) => el.tagName === "TD" || el.tagName === "TH");
   let visualCol = 0;
-  for (const cell of cells) {
+  for (const cell of row.children) {
+    if (cell.tagName !== "TD" && cell.tagName !== "TH") continue;
     const span = cell.colSpan || 1;
-    const start = visualCol;
     const end = visualCol + span - 1;
-
-    // If this cell spans across the Score column into the task columns, widen its colspan by 1
-    if (start <= scoreIndex && end > scoreIndex) {
-      if (!cell.dataset.auOrigColspan) {
-        cell.dataset.auOrigColspan = String(span);
-      }
+    if (visualCol <= scoreIndex && end > scoreIndex) {
+      cell.dataset.auOrigColspan ||= String(span);
       cell.colSpan = Number(cell.dataset.auOrigColspan) + 1;
       return;
     }
-
-    // If this cell ends right at the Score column, insert an empty Solved cell after it
     if (end === scoreIndex) {
-      const td = document.createElement("td");
-      td.className = "standings-result au-solved-cell";
-      td.dataset.auCol = "solved";
-      td.textContent = "-";
-      cell.insertAdjacentElement("afterend", td);
+      cell.insertAdjacentElement(
+        "afterend",
+        el("td", {
+          className: "standings-result au-solved-cell",
+          dataset: { auCol: "solved" },
+          text: "-",
+        })
+      );
       return;
     }
-
     visualCol += span;
   }
 }
 
 function syncRowSolvedCell(row, scoreIndex) {
-  if (isSummaryRow(row)) {
-    syncFooterRowSolvedCell(row, scoreIndex);
-    return;
-  }
+  if (isSummaryRow(row)) return syncFooterRowSolvedCell(row, scoreIndex);
 
-  const cells = Array.from(row.children).filter((el) => el.tagName === "TD");
-  if (cells.length === 0) return;
-
-  // Non-participant favorite row: Rank | User | <td colspan="N">-</td>
   if (isNonParticipantRow(row)) {
-    const spanCell = cells[2];
-    if (!spanCell.dataset.auOrigColspan) {
-      spanCell.dataset.auOrigColspan = String(spanCell.colSpan || 1);
-    }
-    const targetSpan = Number(spanCell.dataset.auOrigColspan) + 1;
-    if (spanCell.colSpan !== targetSpan) {
-      spanCell.colSpan = targetSpan;
+    let idx = 0;
+    for (const cell of row.children) {
+      if (cell.tagName !== "TD") continue;
+      if (++idx === 3) {
+        cell.dataset.auOrigColspan ||= String(cell.colSpan || 1);
+        const target = Number(cell.dataset.auOrigColspan) + 1;
+        if (cell.colSpan !== target) cell.colSpan = target;
+        return;
+      }
     }
     return;
   }
 
-  // Normal participant row
-  const existingSolvedCell = row.querySelector('td[data-au-col="solved"]');
-  const scoreCell = cells[scoreIndex];
+  let scoreCell = null;
+  let existingSolvedCell = null;
+  let solvedCount = 0;
+  let tdIdx = 0;
+  for (const cell of row.children) {
+    if (cell.tagName !== "TD") continue;
+    if (cell.dataset.auCol === "solved") {
+      existingSolvedCell = cell;
+    } else {
+      if (tdIdx === scoreIndex) scoreCell = cell;
+      else if (tdIdx > scoreIndex) {
+        const ac = cell.querySelector(".standings-ac");
+        if (ac && (ac.textContent || "").trim().length > 0) solvedCount++;
+      }
+    }
+    tdIdx++;
+  }
   if (!scoreCell) return;
 
-  let solvedCount = 0;
-  for (let i = 0; i < cells.length; i++) {
-    const cell = cells[i];
-    if (i <= scoreIndex || cell.dataset.auCol === "solved") continue;
-    const acSpan = cell.querySelector(".standings-ac");
-    if (acSpan && (acSpan.textContent || "").trim().length > 0) {
-      solvedCount++;
-    }
-  }
-
+  const nextText = String(solvedCount);
   if (existingSolvedCell) {
     const span = existingSolvedCell.querySelector(".au-solved-num");
-    const nextText = String(solvedCount);
-    if (span && span.textContent !== nextText) {
-      span.textContent = nextText;
-    }
+    if (span && span.textContent !== nextText) span.textContent = nextText;
     return;
   }
 
-  const td = document.createElement("td");
-  td.className = "standings-result au-solved-cell";
-  td.dataset.auCol = "solved";
-  const p = document.createElement("p");
-  p.className = "au-result-line";
-  const span = document.createElement("span");
-  span.className = "au-solved-num";
-  span.textContent = String(solvedCount);
-  p.appendChild(span);
-  td.appendChild(p);
-  scoreCell.insertAdjacentElement("afterend", td);
+  scoreCell.insertAdjacentElement(
+    "afterend",
+    el(
+      "td",
+      { className: "standings-result au-solved-cell", dataset: { auCol: "solved" } },
+      el(
+        "p",
+        { className: "au-result-line" },
+        el("span", { className: "au-solved-num", text: nextText })
+      )
+    )
+  );
 }
 
-/**
- * Ensure the "Solved" column exists right next to "Score" in <thead>,
- * every native row in <tbody>, and any summary rows in <tfoot>.
- */
 export function syncSolvedColumn(table, tbody) {
   const info = inspectTableHeader(table);
   if (!info || info.scoreIndex === -1) return null;
-
   const { headerRow, scoreIndex, solvedHeaderEl, tasks } = info;
 
   let solvedColVisualIndex = scoreIndex + 1;
   if (!solvedHeaderEl) {
     const scoreTh = headerRow.children[scoreIndex];
     if (!scoreTh) return null;
-    const th = document.createElement("th");
-    th.className = "no-break au-solved-th";
-    th.dataset.auCol = "solved";
-    th.title = "Number of accepted problems";
-    th.textContent = "Solved";
-    scoreTh.insertAdjacentElement("afterend", th);
+    scoreTh.insertAdjacentElement(
+      "afterend",
+      el("th", {
+        className: "no-break au-solved-th",
+        dataset: { auCol: "solved" },
+        title: "Number of accepted problems",
+        text: "Solved",
+      })
+    );
   } else {
-    const thList = Array.from(headerRow.children);
-    solvedColVisualIndex = thList.indexOf(solvedHeaderEl);
+    solvedColVisualIndex = Array.prototype.indexOf.call(headerRow.children, solvedHeaderEl);
   }
 
-  const totalCols = Array.from(headerRow.children).reduce((sum, th) => sum + (th.colSpan || 1), 0);
+  let totalCols = 0;
+  for (const th of headerRow.children) totalCols += th.colSpan || 1;
 
-  const rows = Array.from(tbody.children).filter(
-    (el) => el.tagName === "TR" && !el.dataset.auUpsolve
-  );
-  for (const row of rows) {
-    syncRowSolvedCell(row, scoreIndex);
+  for (const row of tbody.children) {
+    if (row.tagName === "TR" && !row.dataset.auUpsolve) syncRowSolvedCell(row, scoreIndex);
   }
-
-  const tfootRows = table.querySelectorAll("tfoot tr");
-  for (const row of tfootRows) {
+  for (const row of table.querySelectorAll("tfoot tr")) {
     syncFooterRowSolvedCell(row, scoreIndex);
   }
 

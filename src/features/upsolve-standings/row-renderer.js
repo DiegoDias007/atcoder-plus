@@ -1,73 +1,59 @@
 import { isNonParticipantRow, isSummaryRow } from "../../atcoder/standings-dom.js";
+import { el, svgEl } from "../../shared/dom.js";
 
-function applyDashCell(td, kind, fallbackClassName, harvester) {
+function makeDashCell(kind, fallbackClassName, harvester) {
   const tpl = harvester.getDashTemplate(kind);
+  const td = document.createElement("td");
   if (tpl) {
     td.className = tpl.className || fallbackClassName;
-    if (tpl.innerNode) {
-      const clone = tpl.innerNode.cloneNode(true);
-      if (tpl.color) clone.style.color = tpl.color;
-      td.appendChild(clone);
-    } else {
-      const span = document.createElement("span");
-      span.className = "au-dash";
-      if (tpl.color) span.style.color = tpl.color;
-      span.textContent = "-";
-      td.appendChild(span);
-    }
-    return;
+    const inner = tpl.innerNode
+      ? tpl.innerNode.cloneNode(true)
+      : el("span", { className: "au-dash", text: "-" });
+    if (tpl.color) inner.style.color = tpl.color;
+    td.appendChild(inner);
+    return td;
   }
-
   td.className = fallbackClassName;
-  if (kind === "result") {
-    const p = document.createElement("p");
-    p.className = "au-result-line au-dash";
-    p.textContent = "-";
-    td.appendChild(p);
-  } else {
-    const span = document.createElement("span");
-    span.className = "au-dash";
-    span.textContent = "-";
-    td.appendChild(span);
-  }
+  td.appendChild(
+    kind === "result"
+      ? el("p", { className: "au-result-line au-dash", text: "-" })
+      : el("span", { className: "au-dash", text: "-" })
+  );
+  return td;
 }
 
 function buildFallbackSearchSvg() {
-  const svgNS = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(svgNS, "svg");
-  svg.setAttribute("class", "au-search-svg");
-  svg.setAttribute("viewBox", "0 0 16 16");
-  svg.setAttribute("width", "13");
-  svg.setAttribute("height", "13");
-  svg.setAttribute("aria-hidden", "true");
-
-  const circle = document.createElementNS(svgNS, "circle");
-  circle.setAttribute("cx", "6.5");
-  circle.setAttribute("cy", "6.5");
-  circle.setAttribute("r", "4.5");
-  circle.setAttribute("fill", "none");
-  circle.setAttribute("stroke", "currentColor");
-  circle.setAttribute("stroke-width", "1.8");
-
-  const line = document.createElementNS(svgNS, "line");
-  line.setAttribute("x1", "10");
-  line.setAttribute("y1", "10");
-  line.setAttribute("x2", "14.2");
-  line.setAttribute("y2", "14.2");
-  line.setAttribute("stroke", "currentColor");
-  line.setAttribute("stroke-width", "2");
-  line.setAttribute("stroke-linecap", "round");
-
-  svg.appendChild(circle);
-  svg.appendChild(line);
+  const svg = svgEl("svg", {
+    class: "au-search-svg",
+    viewBox: "0 0 16 16",
+    width: 13,
+    height: 13,
+    "aria-hidden": "true",
+  });
+  svg.append(
+    svgEl("circle", {
+      cx: 6.5,
+      cy: 6.5,
+      r: 4.5,
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": 1.8,
+    }),
+    svgEl("line", {
+      x1: 10,
+      y1: 10,
+      x2: 14.2,
+      y2: 14.2,
+      stroke: "currentColor",
+      "stroke-width": 2,
+      "stroke-linecap": "round",
+    })
+  );
   return svg;
 }
 
 export function removeUpsolveRows(tbody) {
-  const existing = tbody.querySelectorAll('tr[data-au-upsolve="true"]');
-  for (const el of existing) {
-    el.remove();
-  }
+  for (const node of tbody.querySelectorAll('tr[data-au-upsolve="true"]')) node.remove();
 }
 
 export function syncHiddenNonParticipantRows(tbody, hiddenUsersSet) {
@@ -78,16 +64,18 @@ export function syncHiddenNonParticipantRows(tbody, hiddenUsersSet) {
       continue;
     }
     const userLink = row.querySelector('a[href^="/users/"]');
-    const name = (userLink ? userLink.textContent : row.children[1]?.textContent || "").trim();
-    const shouldHide = Boolean(name && hiddenUsersSet.has(name.toLowerCase()));
-    row.classList.toggle("au-hidden-row", shouldHide);
+    const name = ((userLink ? userLink.textContent : row.children[1]?.textContent) || "").trim();
+    row.classList.toggle("au-hidden-row", Boolean(name && hiddenUsersSet.has(name.toLowerCase())));
   }
 }
 
 export function findUpsolveInsertionAnchor(tbody) {
   for (const child of tbody.children) {
-    if (child.tagName !== "TR" || child.dataset.auUpsolve) continue;
-    if (isNonParticipantRow(child) || isSummaryRow(child)) {
+    if (
+      child.tagName === "TR" &&
+      !child.dataset.auUpsolve &&
+      (isNonParticipantRow(child) || isSummaryRow(child))
+    ) {
       return child;
     }
   }
@@ -98,157 +86,122 @@ export function buildUpsolveUserRow(
   row,
   { contestId, totalCols, taskScreenNames, currentUserScreenName, harvester }
 ) {
-  const tr = document.createElement("tr");
-  tr.className = "au-upsolve-row";
-  tr.dataset.auUpsolve = "true";
-
   const isSelf =
     currentUserScreenName && row.username.toLowerCase() === currentUserScreenName.toLowerCase();
-  if (isSelf) {
-    const nativeClasses = harvester.getSelfRowClasses();
-    const selfClasses = nativeClasses.length > 0 ? nativeClasses : ["warning"];
-    tr.classList.add(...selfClasses);
-  }
-
-  // 1. Rank cell: "-" (matches native AtCoder non-participant rows)
-  const rankTd = document.createElement("td");
-  applyDashCell(rankTd, "rank", "standings-rank", harvester);
-  tr.appendChild(rankTd);
-
-  // 2. User cell: [flag & rating icon] * username [hover search link]
-  const userTd = document.createElement("td");
-  userTd.className = "standings-username";
+  const selfClasses = isSelf
+    ? harvester.getSelfRowClasses().length > 0
+      ? harvester.getSelfRowClasses()
+      : ["warning"]
+    : [];
+  const tr = el("tr", {
+    className: ["au-upsolve-row", ...selfClasses].join(" "),
+    dataset: { auUpsolve: "true" },
+  });
   const meta = harvester.getUserMeta(row.username);
-
-  if (meta?.flagSrc) {
-    const img = document.createElement("img");
-    img.src = meta.flagSrc;
-    img.alt = "";
-    userTd.appendChild(img);
-    userTd.appendChild(document.createTextNode(" "));
-  }
-  if (meta?.iconSrc) {
-    const iconImg = document.createElement("img");
-    iconImg.src = meta.iconSrc;
-    if (meta.iconSrc.includes("/assets/user/")) {
-      iconImg.className = "user-rating-stage-s";
-    }
-    iconImg.alt = "";
-    userTd.appendChild(iconImg);
-    userTd.appendChild(document.createTextNode(" "));
-  }
-
-  const star = document.createElement("span");
-  star.className = "au-practice-star";
-  star.title = "Out of contest / Upsolved";
-  star.textContent = "*";
-  userTd.appendChild(star);
-
   const displayName = meta?.displayName || row.username;
-  const userLink = document.createElement("a");
-  userLink.className = "username";
-  userLink.href = `/users/${encodeURIComponent(row.username)}`;
-  const userSpan = document.createElement("span");
-  userSpan.className = meta?.ratingClass || "user-unrated";
-  userSpan.textContent = displayName;
-  userLink.appendChild(userSpan);
-  userTd.appendChild(userLink);
 
-  const subsLink = document.createElement("a");
-  subsLink.className = "au-submissions-link";
-  subsLink.href = `/contests/${encodeURIComponent(contestId)}/submissions?f.User=${encodeURIComponent(row.username)}`;
-  subsLink.title = `view ${displayName}'s submissions`;
-  const nativeIcon = harvester.getSearchIconNode();
-  subsLink.appendChild(nativeIcon ? nativeIcon.cloneNode(true) : buildFallbackSearchSvg());
-  userTd.appendChild(subsLink);
-  tr.appendChild(userTd);
+  // 1. Rank cell
+  tr.appendChild(makeDashCell("rank", "standings-rank", harvester));
 
-  // 3. Score cell: totalScore (totalWrong)
-  const scoreTd = document.createElement("td");
-  scoreTd.className = "standings-result";
-  const scoreP = document.createElement("p");
-  scoreP.className = "au-result-line";
-  const scoreSpan = document.createElement("span");
-  scoreSpan.className = "standings-score";
-  scoreSpan.textContent = String(row.totalScore);
-  scoreP.appendChild(scoreSpan);
-  if (row.totalWrong > 0) {
-    scoreP.appendChild(document.createTextNode(" "));
-    const waSpan = document.createElement("span");
-    waSpan.className = "standings-wa";
-    waSpan.textContent = `(${row.totalWrong})`;
-    scoreP.appendChild(waSpan);
+  // 2. User cell
+  const userChildren = [];
+  if (meta?.flagSrc) userChildren.push(el("img", { src: meta.flagSrc, alt: "" }), " ");
+  if (meta?.iconSrc) {
+    userChildren.push(
+      el("img", {
+        src: meta.iconSrc,
+        className: meta.iconSrc.includes("/assets/user/") ? "user-rating-stage-s" : "",
+        alt: "",
+      }),
+      " "
+    );
   }
-  scoreTd.appendChild(scoreP);
-  tr.appendChild(scoreTd);
+  const nativeIcon = harvester.getSearchIconNode();
+  userChildren.push(
+    el("span", { className: "au-practice-star", title: "Out of contest / Upsolved", text: "*" }),
+    el(
+      "a",
+      { className: "username", href: `/users/${encodeURIComponent(row.username)}` },
+      el("span", { className: meta?.ratingClass || "user-unrated", text: displayName })
+    ),
+    el(
+      "a",
+      {
+        className: "au-submissions-link",
+        href: `/contests/${encodeURIComponent(contestId)}/submissions?f.User=${encodeURIComponent(row.username)}`,
+        title: `view ${displayName}'s submissions`,
+      },
+      nativeIcon ? nativeIcon.cloneNode(true) : buildFallbackSearchSvg()
+    )
+  );
+  tr.appendChild(el("td", { className: "standings-username" }, userChildren));
+
+  // 3. Score cell
+  const scoreChildren = [
+    el("span", { className: "standings-score", text: String(row.totalScore) }),
+  ];
+  if (row.totalWrong > 0) {
+    scoreChildren.push(" ", el("span", { className: "standings-wa", text: `(${row.totalWrong})` }));
+  }
+  tr.appendChild(
+    el(
+      "td",
+      { className: "standings-result" },
+      el("p", { className: "au-result-line" }, scoreChildren)
+    )
+  );
 
   // 4. Solved cell
-  const solvedTd = document.createElement("td");
-  solvedTd.className = "standings-result au-solved-cell";
-  solvedTd.dataset.auCol = "solved";
-  const solvedP = document.createElement("p");
-  solvedP.className = "au-result-line";
-  const solvedSpan = document.createElement("span");
-  solvedSpan.className = "au-solved-num";
-  solvedSpan.textContent = String(row.solvedCount);
-  solvedP.appendChild(solvedSpan);
-  solvedTd.appendChild(solvedP);
-  tr.appendChild(solvedTd);
+  tr.appendChild(
+    el(
+      "td",
+      { className: "standings-result au-solved-cell", dataset: { auCol: "solved" } },
+      el(
+        "p",
+        { className: "au-result-line" },
+        el("span", { className: "au-solved-num", text: String(row.solvedCount) })
+      )
+    )
+  );
 
-  // 5. Task cells (A, B, C, ...)
+  // 5. Task cells
   for (const taskScreenName of taskScreenNames) {
-    const taskTd = document.createElement("td");
-    taskTd.className = "standings-result";
     const res = row.taskResults[taskScreenName];
-
     if (!res) {
-      applyDashCell(taskTd, "result", "standings-result", harvester);
-    } else {
-      const taskP = document.createElement("p");
-      taskP.className = "au-result-line";
-
-      if (res.accepted) {
-        const link = document.createElement("a");
-        link.href =
-          res.submissionUrl ||
-          `/contests/${encodeURIComponent(contestId)}/submissions?f.Task=${encodeURIComponent(taskScreenName)}&f.User=${encodeURIComponent(row.username)}`;
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-        link.title = `View ${row.username}'s latest AC submission`;
-
-        const acSpan = document.createElement("span");
-        acSpan.className = "standings-ac";
-        acSpan.textContent = String(res.score);
-        link.appendChild(acSpan);
-
-        if (res.wrongCount > 0) {
-          link.appendChild(document.createTextNode(" "));
-          const waSpan = document.createElement("span");
-          waSpan.className = "standings-wa";
-          waSpan.textContent = `(${res.wrongCount})`;
-          link.appendChild(waSpan);
-        }
-
-        taskP.appendChild(link);
-      } else if (res.wrongCount > 0) {
-        const waSpan = document.createElement("span");
-        waSpan.className = "standings-wa";
-        waSpan.textContent = `(${res.wrongCount})`;
-        taskP.appendChild(waSpan);
-      }
-
-      taskTd.appendChild(taskP);
+      tr.appendChild(makeDashCell("result", "standings-result", harvester));
+      continue;
     }
-
-    tr.appendChild(taskTd);
+    let content = null;
+    if (res.accepted) {
+      const linkChildren = [el("span", { className: "standings-ac", text: String(res.score) })];
+      if (res.wrongCount > 0)
+        linkChildren.push(
+          " ",
+          el("span", { className: "standings-wa", text: `(${res.wrongCount})` })
+        );
+      content = el(
+        "a",
+        {
+          href:
+            res.submissionUrl ||
+            `/contests/${encodeURIComponent(contestId)}/submissions?f.Task=${encodeURIComponent(taskScreenName)}&f.User=${encodeURIComponent(row.username)}`,
+          target: "_blank",
+          rel: "noopener noreferrer",
+          title: `View ${row.username}'s latest AC submission`,
+        },
+        linkChildren
+      );
+    } else if (res.wrongCount > 0) {
+      content = el("span", { className: "standings-wa", text: `(${res.wrongCount})` });
+    }
+    tr.appendChild(
+      el("td", { className: "standings-result" }, el("p", { className: "au-result-line" }, content))
+    );
   }
 
-  // 6. Pad trailing cells if third-party extensions (e.g. ac-predictor) added extra columns
-  const renderedCols = 4 + taskScreenNames.length;
-  for (let extra = renderedCols; extra < totalCols; extra++) {
-    const padTd = document.createElement("td");
-    applyDashCell(padTd, "result", "standings-result", harvester);
-    tr.appendChild(padTd);
+  // 6. Pad trailing cells for third-party extensions
+  for (let extra = 4 + taskScreenNames.length; extra < totalCols; extra++) {
+    tr.appendChild(makeDashCell("result", "standings-result", harvester));
   }
 
   return tr;
