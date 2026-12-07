@@ -6,11 +6,16 @@ import {
   getStandingsTable,
 } from "./atcoder/standings-dom.js";
 import { createPageContext } from "./bridge/page-context.js";
-import { mountActivityHeatmapFeature } from "./features/activity-heatmap/index.js";
+import {
+  findProfileMountTarget,
+  mountActivityHeatmapFeature,
+  resolveProfileUsername,
+} from "./features/activity-heatmap/index.js";
 import { mountProblemRatingsFeature } from "./features/problem-ratings/index.js";
 import { syncSolvedColumn } from "./features/solved-column/index.js";
 import { mountTasksStatusFeature } from "./features/tasks-status/index.js";
 import { createUpsolveStandingsFeature } from "./features/upsolve-standings/index.js";
+import { mountUserSubmissionsFeature } from "./features/user-submissions/index.js";
 
 function matchStandingsRoute(pathname) {
   const match = pathname.match(/^\/contests\/([^/]+)\/standings(\/([^/?#]+))?/);
@@ -30,17 +35,18 @@ function matchTasksRoute(pathname) {
 }
 
 function matchUserProfileRoute(pathname) {
-  const match = pathname.match(/^\/users\/([^/?#]+)\/?$/);
+  const match = pathname.match(/^\/users\/([^/?#]+)(\/history)?\/?$/);
   if (!match) return null;
+  let urlHandle = match[1];
   try {
-    return {
-      urlHandle: decodeURIComponent(match[1]),
-    };
+    urlHandle = decodeURIComponent(match[1]);
   } catch (_) {
-    return {
-      urlHandle: match[1],
-    };
+    // Keep raw handle
   }
+  return {
+    urlHandle,
+    isHistoryPage: Boolean(match[2]),
+  };
 }
 
 function onDomReady(fn) {
@@ -119,8 +125,33 @@ function boot() {
 
   const profileRoute = matchUserProfileRoute(window.location.pathname);
   if (profileRoute) {
-    onDomReady(() => {
+    onDomReady(async () => {
       const problemsClient = createProblemsClient();
+      const canonicalUsername = resolveProfileUsername(document, profileRoute.urlHandle);
+      await problemsClient.preload(canonicalUsername);
+
+      if (profileRoute.isHistoryPage) {
+        mountUserSubmissionsFeature({
+          urlHandle: profileRoute.urlHandle,
+          isHistoryPage: true,
+          problemsClient,
+        });
+        return;
+      }
+
+      // Ensure the full-width profile container exists before mounting tabs so
+      // activating `#submissions` on initial load hides it cleanly alongside native columns.
+      findProfileMountTarget(document);
+
+      const landingOnSubmissions = window.location.hash === "#submissions";
+      if (landingOnSubmissions) {
+        mountUserSubmissionsFeature({
+          urlHandle: profileRoute.urlHandle,
+          isHistoryPage: false,
+          problemsClient,
+        });
+      }
+
       mountActivityHeatmapFeature({
         urlHandle: profileRoute.urlHandle,
         problemsClient,
@@ -129,6 +160,14 @@ function boot() {
         urlHandle: profileRoute.urlHandle,
         problemsClient,
       });
+
+      if (!landingOnSubmissions) {
+        mountUserSubmissionsFeature({
+          urlHandle: profileRoute.urlHandle,
+          isHistoryPage: false,
+          problemsClient,
+        });
+      }
     });
   }
 }
