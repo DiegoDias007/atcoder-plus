@@ -26,6 +26,12 @@ Visualize solved problems by AtCoder difficulty tier right on the profile page.
 
 ![AtCoder Plus Profile Problem Ratings Chart](docs/images/problem-ratings.png)
 
+### Profile Submissions Tab
+
+Browse any user's recent and historical submissions right from their profile page with sortable columns and pagination.
+
+![AtCoder Plus Profile Submissions Tab](docs/images/user-submissions.jpg)
+
 ## Build and Install (Chrome)
 
 ```bash
@@ -54,6 +60,7 @@ npm run format     # Auto-format files with Biome
 - **Tasks page status indicators**: Adds a left-edge colored accent bar on each solved/attempted problem's letter cell alongside a right-aligned AtCoder-native verdict badge (`AC`, `WA`, `CE`, `TLE`, etc.) with hover tooltips on `/contests/<id>/tasks`.
 - **Profile activity heatmap**: Adds a daily solved-problems calendar heatmap to `/users/<handle>` with a year selector (`Choose year`), hover tooltips, intensity legend, and summary stats (`solved for all time`, `solved for the last year` / selected year, and `solved for the last month`).
 - **Profile problem ratings**: Displays an AtCoder-colored difficulty distribution bar chart of all solved problems directly below the activity heatmap on `/users/<handle>`.
+- **Profile submissions tab**: Adds a `Submissions` tab to `/users/<handle>` (and links to it from `/users/<handle>/history`) showing paginated, sortable submissions with problem titles, languages, scores, code sizes, verdicts, execution times, detail links, and on-demand older history loading.
 
 ## Project Structure
 
