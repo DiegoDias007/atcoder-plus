@@ -1,21 +1,18 @@
 import { cleanupLegacyLocalStorage, createKvStore } from "../storage/kv-store.js";
+import { createLruStore } from "../storage/lru.js";
+import { isPendingVerdict } from "./parsers.js";
 
 const API_BASE = "https://kenkoooo.com/atcoder/atcoder-api/v3";
-const PROBLEM_MODELS_URL = "https://kenkoooo.com/atcoder/resources/problem-models.json";
-const PROBLEMS_LIST_URL = "https://kenkoooo.com/atcoder/resources/problems.json";
+const MODELS_URL = "https://kenkoooo.com/atcoder/resources/problem-models.json";
+const PROBLEMS_URL = "https://kenkoooo.com/atcoder/resources/problems.json";
 
-const USER_STORE_PREFIX = "au_user_store_v2_";
-const USER_STORE_INDEX_KEY = "au_user_store_index_v2";
-const PROBLEM_MODELS_CACHE_KEY = "au_problem_models_v2";
-const PROBLEMS_LIST_CACHE_KEY = "au_problems_list_v2";
-const LEGACY_MIGRATED_KEY = "au_storage_migrated_v2";
-
-const LEGACY_LOCALSTORAGE_PREFIXES = [
-  "au_activity_v1_",
-  "au_solved_problems_v1_",
-  "au_user_submissions_v1_",
-];
-const LEGACY_LOCALSTORAGE_KEYS = [
+const USER_PREFIX = "au_user_store_v2_";
+const USER_INDEX_KEY = "au_user_store_index_v2";
+const MODELS_KEY = "au_problem_models_v2";
+const PROBLEMS_KEY = "au_problems_list_v2";
+const MIGRATED_KEY = "au_storage_migrated_v2";
+const LEGACY_PREFIXES = ["au_activity_v1_", "au_solved_problems_v1_", "au_user_submissions_v1_"];
+const LEGACY_KEYS = [
   "au_activity_index_v1",
   "au_solved_problems_index_v1",
   "au_user_submissions_index_v1",
@@ -26,318 +23,222 @@ const LEGACY_LOCALSTORAGE_KEYS = [
 export const DEFAULT_ACTIVITY_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 export const DEFAULT_MODELS_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_SUBMISSIONS_CACHE_TTL_MS = 10 * 60 * 1000;
-const DEFAULT_MAX_CACHED_USERS = 20;
-// Kenkoooo's API docs ask clients to sleep > 1s between API v3 accesses.
-const DEFAULT_PAGE_DELAY_MS = 1050;
-const DEFAULT_MAX_RETRIES = 2;
-const DEFAULT_BASE_BACKOFF_MS = 1000;
-const MAX_RETRY_AFTER_MS = 10_000;
-const MAX_PAGES_PER_GAP = 30;
-const MAX_ALL_TIME_PAGES = 200;
-const SUBMISSIONS_PAGE_SIZE = 500;
-const CRAWL_LAG_BUFFER_SEC = 10 * 60;
-const DAY_SEC = 24 * 60 * 60;
-// AtCoder launched in 2012; stepping further back than this jumps directly to 0.
-const ATCODER_LAUNCH_EPOCH_SEC = 1_325_376_000; // 2012-01-01T00:00:00Z
-const LOOKBACK_STEPS_SEC = [
-  30 * DAY_SEC,
-  180 * DAY_SEC,
-  365 * DAY_SEC,
-  730 * DAY_SEC,
-  1460 * DAY_SEC,
-];
-const PENDING_VERDICTS = new Set(["WJ", "WR", ""]);
-const JUDGING_PROGRESS_RE = /^\d+\/\d+$/;
 
-let nextBridgeRequestSeq = 1;
+const PAGE_SIZE = 500;
+const CRAWL_LAG_SEC = 600;
+const DAY_SEC = 86_400;
+const ATCODER_LAUNCH_SEC = 1_325_376_000;
+const LOOKBACK_STEPS_SEC = [30, 180, 365, 730, 1460].map((d) => d * DAY_SEC);
+const RETRYABLE = new Set([0, 408, 429, 502, 503, 504]);
+let nextBridgeSeq = 1;
 
-function pad2(n) {
-  return String(n).padStart(2, "0");
-}
+const pad2 = (n) => (n < 10 ? `0${n}` : `${n}`);
+const abortErr = () => new DOMException("Aborted", "AbortError");
+const numOr = (v, fb) => (typeof v === "number" && Number.isFinite(v) ? v : fb);
+const strOr = (v) => (typeof v === "string" ? v : "");
 
-function createAbortError() {
-  return new DOMException("Aborted", "AbortError");
-}
+export const formatLocalDateKey = (d) =>
+  `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 
-function isPendingResult(result) {
-  const text = typeof result === "string" ? result.trim() : "";
-  return PENDING_VERDICTS.has(text) || JUDGING_PROGRESS_RE.test(text);
-}
+export const epochSecondToLocalDateKey = (s) => formatLocalDateKey(new Date(s * 1000));
 
-/**
- * Format a Date instance into a local YYYY-MM-DD calendar key.
- */
-export function formatLocalDateKey(date) {
-  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
-}
-
-/**
- * Convert a Unix timestamp (seconds) into a local YYYY-MM-DD calendar key.
- */
-export function epochSecondToLocalDateKey(epochSecond) {
-  return formatLocalDateKey(new Date(epochSecond * 1000));
-}
-
-/**
- * Merge overlapping or adjacent half-open intervals `[startSec, endSec)`.
- */
 export function mergeRanges(ranges) {
   if (!Array.isArray(ranges) || ranges.length === 0) return [];
-  const valid = ranges
-    .filter(
-      (r) =>
-        Array.isArray(r) &&
-        r.length === 2 &&
-        Number.isFinite(r[0]) &&
-        Number.isFinite(r[1]) &&
-        r[0] < r[1]
-    )
-    .map((r) => [Math.floor(r[0]), Math.floor(r[1])])
-    .sort((a, b) => a[0] - b[0]);
-
-  if (valid.length === 0) return [];
-  const merged = [valid[0]];
-  for (let i = 1; i < valid.length; i++) {
-    const prev = merged[merged.length - 1];
-    const curr = valid[i];
-    if (curr[0] <= prev[1]) {
-      prev[1] = Math.max(prev[1], curr[1]);
-    } else {
-      merged.push(curr);
+  const valid = [];
+  for (const r of ranges) {
+    if (
+      Array.isArray(r) &&
+      r.length === 2 &&
+      Number.isFinite(r[0]) &&
+      Number.isFinite(r[1]) &&
+      r[0] < r[1]
+    ) {
+      valid.push([Math.floor(r[0]), Math.floor(r[1])]);
     }
   }
-  return merged;
+  if (valid.length === 0) return [];
+  valid.sort((a, b) => a[0] - b[0]);
+  const out = [valid[0]];
+  for (let i = 1; i < valid.length; i++) {
+    const prev = out[out.length - 1];
+    if (valid[i][0] <= prev[1]) prev[1] = Math.max(prev[1], valid[i][1]);
+    else out.push(valid[i]);
+  }
+  return out;
 }
 
-/**
- * Return the uncovered sub-intervals of `[targetStart, targetEnd)` after subtracting `coveredRanges`.
- */
 export function subtractCoveredRanges(targetStart, targetEnd, coveredRanges) {
   const start = Math.floor(targetStart);
   const end = Math.floor(targetEnd);
   if (!Number.isFinite(start) || !Number.isFinite(end) || start >= end) return [];
-
-  const merged = mergeRanges(coveredRanges);
   const gaps = [];
   let cursor = start;
-
-  for (const [cStart, cEnd] of merged) {
-    if (cEnd <= cursor) continue;
-    if (cStart >= end) break;
-    if (cStart > cursor) {
-      gaps.push([cursor, Math.min(cStart, end)]);
-    }
-    cursor = Math.max(cursor, cEnd);
+  for (const [cs, ce] of mergeRanges(coveredRanges)) {
+    if (ce <= cursor) continue;
+    if (cs >= end) break;
+    if (cs > cursor) gaps.push([cursor, Math.min(cs, end)]);
+    cursor = Math.max(cursor, ce);
     if (cursor >= end) break;
   }
-
-  if (cursor < end) {
-    gaps.push([cursor, end]);
-  }
-
+  if (cursor < end) gaps.push([cursor, end]);
   return gaps;
 }
 
 function defaultSleep(ms, signal) {
   return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(createAbortError());
-      return;
-    }
-    const timer = setTimeout(() => {
+    if (signal?.aborted) return reject(abortErr());
+    const onAbort = () => {
+      clearTimeout(t);
+      reject(abortErr());
+    };
+    const t = setTimeout(() => {
       signal?.removeEventListener?.("abort", onAbort);
       resolve();
     }, ms);
-    function onAbort() {
-      clearTimeout(timer);
-      reject(createAbortError());
-    }
     signal?.addEventListener?.("abort", onAbort, { once: true });
   });
 }
 
-function parseRetryAfterMs(retryAfter) {
-  if (!retryAfter) return 0;
-  const seconds = Number.parseFloat(retryAfter);
-  if (!Number.isFinite(seconds) || seconds <= 0) return 0;
-  return Math.min(MAX_RETRY_AFTER_MS, Math.round(seconds * 1000));
+function parseRetryAfterMs(raw) {
+  const s = Number.parseFloat(raw || "");
+  return Number.isFinite(s) && s > 0 ? Math.min(10_000, Math.round(s * 1000)) : 0;
 }
 
-async function defaultFetchJson(url, { signal } = {}) {
-  if (signal?.aborted) {
-    throw createAbortError();
-  }
-
+async function defaultFetchJson(url, { signal, ifNoneMatch } = {}) {
+  if (signal?.aborted) throw abortErr();
   if (typeof chrome !== "undefined" && chrome?.runtime?.sendMessage) {
-    const requestId = `req_${nextBridgeRequestSeq++}_${Date.now()}`;
-    return await new Promise((resolve, reject) => {
+    const requestId = `req_${nextBridgeSeq++}_${Date.now()}`;
+    return new Promise((resolve, reject) => {
       let settled = false;
-
-      function onAbort() {
+      const onAbort = () => {
         if (settled) return;
         settled = true;
         try {
           chrome.runtime.sendMessage({ type: "au_abort_fetch", requestId }, () => {
             void chrome.runtime.lastError;
           });
-        } catch (_) {
-          // Ignore sendMessage failures on teardown
-        }
-        reject(createAbortError());
-      }
-
+        } catch {}
+        reject(abortErr());
+      };
       signal?.addEventListener?.("abort", onAbort, { once: true });
-
       try {
-        chrome.runtime.sendMessage({ type: "au_fetch_json", url, requestId }, (resp) => {
-          signal?.removeEventListener?.("abort", onAbort);
-          if (settled) return;
-          settled = true;
-          if (chrome.runtime.lastError || !resp) {
-            resolve({ ok: false, status: 0, retryAfter: null, data: null });
-            return;
+        chrome.runtime.sendMessage(
+          { type: "au_fetch_json", url, requestId, ifNoneMatch },
+          (resp) => {
+            signal?.removeEventListener?.("abort", onAbort);
+            if (settled) return;
+            settled = true;
+            if (chrome.runtime.lastError || !resp)
+              return resolve({ ok: false, status: 0, retryAfter: null, data: null });
+            if (resp.aborted) return reject(abortErr());
+            resolve(resp);
           }
-          if (resp.aborted) {
-            reject(createAbortError());
-            return;
-          }
-          resolve(resp);
-        });
-      } catch (_) {
+        );
+      } catch {
         signal?.removeEventListener?.("abort", onAbort);
-        if (settled) return;
-        settled = true;
-        resolve({ ok: false, status: 0, retryAfter: null, data: null });
+        if (!settled) {
+          settled = true;
+          resolve({ ok: false, status: 0, retryAfter: null, data: null });
+        }
       }
     });
   }
-
   try {
-    const resp = await fetch(url, {
-      method: "GET",
-      headers: { Accept: "application/json" },
-      signal,
-    });
+    const headers = { Accept: "application/json" };
+    if (ifNoneMatch) headers["If-None-Match"] = ifNoneMatch;
+    const resp = await fetch(url, { method: "GET", headers, signal });
     const retryAfter = resp.headers?.get?.("Retry-After") || null;
-    if (!resp.ok) {
-      return { ok: false, status: resp.status, retryAfter, data: null };
-    }
-    const data = await resp.json();
-    return { ok: true, status: resp.status, retryAfter, data };
+    const etag = resp.headers?.get?.("ETag") || ifNoneMatch || null;
+    if (resp.status === 304)
+      return { ok: true, status: 304, notModified: true, etag, retryAfter, data: null };
+    if (!resp.ok) return { ok: false, status: resp.status, retryAfter, etag: null, data: null };
+    return { ok: true, status: resp.status, etag, retryAfter, data: await resp.json() };
   } catch (err) {
-    if (err?.name === "AbortError") {
-      throw err;
-    }
+    if (err?.name === "AbortError") throw err;
     return { ok: false, status: 0, retryAfter: null, data: null };
   }
 }
 
-function normalizeSubmission(raw) {
+function normalizeSubmission(raw, tables) {
   if (!raw) return null;
   if (Array.isArray(raw)) {
-    const [id, epochSecond, problemId, contestId, language, point, length, result, executionTime] =
-      raw;
-    if (typeof epochSecond !== "number" || !Number.isFinite(epochSecond)) return null;
+    const epoch = numOr(raw[1], null);
+    if (epoch == null) return null;
+    const problemId =
+      typeof raw[2] === "number" && tables?.problems
+        ? tables.problems[raw[2]] || ""
+        : strOr(raw[2]);
+    let contestId = strOr(raw[3]);
+    if (raw[3] === 0) {
+      const idx = problemId.indexOf("_");
+      contestId = idx > 0 ? problemId.slice(0, idx) : "";
+    }
     return {
-      id: typeof id === "number" && Number.isFinite(id) ? id : null,
-      epoch_second: epochSecond,
-      problem_id: typeof problemId === "string" ? problemId : "",
-      contest_id: typeof contestId === "string" ? contestId : "",
-      language: typeof language === "string" ? language : "",
-      point: typeof point === "number" && Number.isFinite(point) ? point : 0,
-      length: typeof length === "number" && Number.isFinite(length) ? length : 0,
-      result: typeof result === "string" ? result : "",
-      execution_time:
-        typeof executionTime === "number" && Number.isFinite(executionTime) ? executionTime : null,
+      id: numOr(raw[0], null),
+      epoch_second: epoch,
+      problem_id: problemId,
+      contest_id: contestId,
+      language:
+        typeof raw[4] === "number" && tables?.langs ? tables.langs[raw[4]] || "" : strOr(raw[4]),
+      point: numOr(raw[5], 0),
+      length: numOr(raw[6], 0),
+      result:
+        typeof raw[7] === "number" && tables?.results
+          ? tables.results[raw[7]] || ""
+          : strOr(raw[7]),
+      execution_time: numOr(raw[8], null),
     };
   }
   if (typeof raw !== "object") return null;
-  const epochSecond =
-    typeof raw.epoch_second === "number" && Number.isFinite(raw.epoch_second)
-      ? raw.epoch_second
-      : null;
-  if (epochSecond == null) return null;
-  const id = typeof raw.id === "number" && Number.isFinite(raw.id) ? raw.id : null;
+  const epoch = numOr(raw.epoch_second, null);
+  if (epoch == null) return null;
   return {
-    id,
-    epoch_second: epochSecond,
-    problem_id: typeof raw.problem_id === "string" ? raw.problem_id : "",
-    contest_id: typeof raw.contest_id === "string" ? raw.contest_id : "",
-    language: typeof raw.language === "string" ? raw.language : "",
-    point: typeof raw.point === "number" && Number.isFinite(raw.point) ? raw.point : 0,
-    length: typeof raw.length === "number" && Number.isFinite(raw.length) ? raw.length : 0,
-    result: typeof raw.result === "string" ? raw.result : "",
-    execution_time:
-      typeof raw.execution_time === "number" && Number.isFinite(raw.execution_time)
-        ? raw.execution_time
-        : null,
+    id: numOr(raw.id, null),
+    epoch_second: epoch,
+    problem_id: strOr(raw.problem_id),
+    contest_id: strOr(raw.contest_id),
+    language: strOr(raw.language),
+    point: numOr(raw.point, 0),
+    length: numOr(raw.length, 0),
+    result: strOr(raw.result),
+    execution_time: numOr(raw.execution_time, null),
   };
 }
 
-function packSubmission(sub) {
-  return [
-    sub.id,
-    sub.epoch_second,
-    sub.problem_id,
-    sub.contest_id,
-    sub.language,
-    sub.point,
-    sub.length,
-    sub.result,
-    sub.execution_time,
-  ];
-}
-
-function submissionKey(sub) {
-  if (sub.id != null) return `id:${sub.id}`;
-  return `ep:${sub.epoch_second}|${sub.problem_id}|${sub.result}|${sub.point}`;
-}
-
-function createEmptyUserStore(username) {
-  return {
-    username,
-    savedAt: 0,
-    allTimeSolved: null,
-    allTimeSolvedSavedAt: 0,
-    coveredRanges: [],
-    lastEpochSecond: 0,
-    allTimeComplete: false,
-    submissionsById: new Map(),
-    sortedSubmissions: null,
-  };
-}
-
-function hydrateUserStore(username, raw) {
-  if (!raw || typeof raw !== "object") return null;
-  const store = createEmptyUserStore(typeof raw.username === "string" ? raw.username : username);
-  store.savedAt = typeof raw.savedAt === "number" ? raw.savedAt : 0;
-  store.allTimeSolved =
-    typeof raw.allTimeSolved === "number" && Number.isFinite(raw.allTimeSolved)
-      ? raw.allTimeSolved
-      : null;
-  store.allTimeSolvedSavedAt =
-    typeof raw.allTimeSolvedSavedAt === "number" ? raw.allTimeSolvedSavedAt : store.savedAt;
-  store.coveredRanges = mergeRanges(raw.coveredRanges);
-  store.lastEpochSecond = typeof raw.lastEpochSecond === "number" ? raw.lastEpochSecond : 0;
-  store.allTimeComplete = Boolean(raw.allTimeComplete);
-
-  if (Array.isArray(raw.submissions)) {
-    for (const item of raw.submissions) {
-      const sub = normalizeSubmission(item);
-      if (!sub) continue;
-      store.submissionsById.set(submissionKey(sub), sub);
-      if (sub.epoch_second > store.lastEpochSecond) {
-        store.lastEpochSecond = sub.epoch_second;
-      }
-    }
-  }
-  return store;
-}
+const subKey = (s) =>
+  s.id != null ? s.id : `ep:${s.epoch_second}|${s.problem_id}|${s.result}|${s.point}`;
 
 function serializeUserStore(store) {
-  const packed = [];
-  for (const sub of store.submissionsById.values()) {
-    packed.push(packSubmission(sub));
+  const problems = [];
+  const pMap = new Map();
+  const langs = [];
+  const lMap = new Map();
+  const results = [];
+  const rMap = new Map();
+  const intern = (v, arr, map) => {
+    let idx = map.get(v);
+    if (idx === undefined) {
+      idx = arr.length;
+      arr.push(v);
+      map.set(v, idx);
+    }
+    return idx;
+  };
+
+  const submissions = [];
+  for (const s of store.submissionsById.values()) {
+    const contest = s.contest_id && s.problem_id.startsWith(`${s.contest_id}_`) ? 0 : s.contest_id;
+    submissions.push([
+      s.id,
+      s.epoch_second,
+      intern(s.problem_id, problems, pMap),
+      contest,
+      intern(s.language, langs, lMap),
+      s.point,
+      s.length,
+      intern(s.result, results, rMap),
+      s.execution_time,
+    ]);
   }
   return {
     username: store.username,
@@ -347,71 +248,13 @@ function serializeUserStore(store) {
     coveredRanges: mergeRanges(store.coveredRanges),
     lastEpochSecond: store.lastEpochSecond,
     allTimeComplete: store.allTimeComplete,
-    submissions: packed,
+    problems,
+    langs,
+    results,
+    submissions,
   };
 }
 
-function getSortedSubmissions(store) {
-  if (!store.sortedSubmissions) {
-    store.sortedSubmissions = Array.from(store.submissionsById.values()).sort(
-      (a, b) => b.epoch_second - a.epoch_second || (b.id || 0) - (a.id || 0)
-    );
-  }
-  return store.sortedSubmissions;
-}
-
-function upsertBatchIntoStore(store, batch) {
-  let changed = false;
-  for (const rawSub of batch) {
-    const sub = normalizeSubmission(rawSub);
-    if (!sub) continue;
-    const key = submissionKey(sub);
-    const prev = store.submissionsById.get(key);
-    if (
-      !prev ||
-      prev.result !== sub.result ||
-      prev.point !== sub.point ||
-      prev.execution_time !== sub.execution_time
-    ) {
-      store.submissionsById.set(key, sub);
-      changed = true;
-    }
-    if (sub.epoch_second > store.lastEpochSecond) {
-      store.lastEpochSecond = sub.epoch_second;
-    }
-  }
-  if (changed) {
-    store.sortedSubmissions = null;
-  }
-  return changed;
-}
-
-function waitWithSignal(promise, signal) {
-  if (!signal) return promise;
-  if (signal.aborted) return Promise.reject(createAbortError());
-  return new Promise((resolve, reject) => {
-    function onAbort() {
-      reject(createAbortError());
-    }
-    signal.addEventListener("abort", onAbort, { once: true });
-    promise.then(
-      (val) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(val);
-      },
-      (err) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(err);
-      }
-    );
-  });
-}
-
-/**
- * Shared priority-aware serial request queue with in-flight URL deduplication
- * and exponential backoff retries. Ensures concurrent profile features never
- * burst `kenkoooo.com` simultaneously.
- */
 function createApiScheduler({
   fetchJsonImpl,
   sleepImpl,
@@ -422,45 +265,31 @@ function createApiScheduler({
   baseBackoffMs,
 }) {
   const queue = [];
-  const inFlightByUrl = new Map();
+  const inFlight = new Map();
   let running = false;
   let nextSlotAtMs = 0;
   let seq = 0;
 
-  async function fetchJsonWithRetry(url, { signal } = {}) {
-    let lastResult = null;
+  async function fetchWithRetry(url, opts) {
+    let last = null;
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
-      if (signal?.aborted) {
-        throw createAbortError();
-      }
-      let result;
+      if (opts?.signal?.aborted) throw abortErr();
+      let res;
       try {
-        result = await fetchJsonImpl(url, { signal });
+        res = await fetchJsonImpl(url, opts);
       } catch (err) {
         if (err?.name === "AbortError") throw err;
-        result = { ok: false, status: 0, retryAfter: null, data: null };
+        res = { ok: false, status: 0, retryAfter: null, data: null };
       }
-      lastResult = result;
-      if (result?.ok) return result;
-
-      const status = result?.status ?? 0;
-      const retryable =
-        status === 0 ||
-        status === 408 ||
-        status === 429 ||
-        status === 502 ||
-        status === 503 ||
-        status === 504;
-      if (!retryable || attempt >= maxRetries) {
-        return result;
-      }
-      const retryAfterMs = parseRetryAfterMs(result?.retryAfter);
-      const jitter = 0.85 + 0.3 * randomImpl();
-      const computedMs = Math.round(baseBackoffMs * 2 ** attempt * jitter);
-      const delayMs = Math.max(retryAfterMs, computedMs);
-      await sleepImpl(delayMs, signal);
+      last = res;
+      if (res?.ok || !RETRYABLE.has(res?.status ?? 0) || attempt >= maxRetries) return res;
+      const delay = Math.max(
+        parseRetryAfterMs(res?.retryAfter),
+        Math.round(baseBackoffMs * 2 ** attempt * (0.85 + 0.3 * randomImpl()))
+      );
+      await sleepImpl(delay, opts?.signal);
     }
-    return lastResult;
+    return last;
   }
 
   async function pump() {
@@ -470,10 +299,7 @@ function createApiScheduler({
       while (queue.length > 0) {
         queue.sort((a, b) => a.priority - b.priority || a.seq - b.seq);
         const item = queue.shift();
-        if (item.controller.signal.aborted) {
-          continue;
-        }
-
+        if (item.controller.signal.aborted) continue;
         if (pageDelayMs > 0) {
           const waitMs = nextSlotAtMs - nowImpl();
           if (waitMs > 0) {
@@ -485,13 +311,9 @@ function createApiScheduler({
             }
           }
         }
-
-        if (item.controller.signal.aborted) {
-          continue;
-        }
-
+        if (item.controller.signal.aborted) continue;
         try {
-          const resp = await fetchJsonWithRetry(item.url, { signal: item.controller.signal });
+          const resp = await fetchWithRetry(item.url, { signal: item.controller.signal });
           nextSlotAtMs = nowImpl() + pageDelayMs;
           item.resolve(resp);
         } catch (err) {
@@ -500,29 +322,59 @@ function createApiScheduler({
       }
     } finally {
       running = false;
-      if (queue.length > 0) {
-        pump();
-      }
+      if (queue.length > 0) pump();
     }
   }
 
-  function scheduleApi(url, { priority = 1, signal } = {}) {
-    if (signal?.aborted) {
-      return Promise.reject(createAbortError());
-    }
+  function joinFlight(key, entry, signal, queued) {
+    entry.subscribers += 1;
+    return new Promise((resolve, reject) => {
+      let done = false;
+      const onAbort = () => {
+        if (done) return;
+        done = true;
+        if (--entry.subscribers <= 0 && inFlight.get(key) === entry) {
+          inFlight.delete(key);
+          if (queued) {
+            const idx = queue.indexOf(entry);
+            if (idx !== -1) queue.splice(idx, 1);
+          }
+          entry.controller.abort();
+        }
+        reject(abortErr());
+      };
+      signal?.addEventListener?.("abort", onAbort, { once: true });
+      entry.promise.then(
+        (res) => {
+          signal?.removeEventListener?.("abort", onAbort);
+          if (!done) {
+            done = true;
+            resolve(res);
+          }
+        },
+        (err) => {
+          signal?.removeEventListener?.("abort", onAbort);
+          if (!done) {
+            done = true;
+            reject(err);
+          }
+        }
+      );
+    });
+  }
 
-    let entry = inFlightByUrl.get(url);
+  function scheduleApi(url, { priority = 1, signal } = {}) {
+    if (signal?.aborted) return Promise.reject(abortErr());
+    let entry = inFlight.get(url);
     if (!entry) {
       const controller = new AbortController();
       let resolveEntry;
       let rejectEntry;
-      const promise = new Promise((resolve, reject) => {
-        resolveEntry = resolve;
-        rejectEntry = reject;
+      const promise = new Promise((res, rej) => {
+        resolveEntry = res;
+        rejectEntry = rej;
       });
-      // Prevent unhandled rejection when all subscribers abort before entry settles
       promise.catch(() => {});
-
       entry = {
         url,
         priority,
@@ -530,130 +382,86 @@ function createApiScheduler({
         controller,
         subscribers: 0,
         promise,
-        resolve: (val) => {
-          inFlightByUrl.delete(url);
-          resolveEntry(val);
+        resolve: (v) => {
+          inFlight.delete(url);
+          resolveEntry(v);
         },
-        reject: (err) => {
-          inFlightByUrl.delete(url);
-          rejectEntry(err);
+        reject: (e) => {
+          inFlight.delete(url);
+          rejectEntry(e);
         },
       };
-      inFlightByUrl.set(url, entry);
+      inFlight.set(url, entry);
       queue.push(entry);
       pump();
     } else if (priority < entry.priority) {
       entry.priority = priority;
     }
-
-    entry.subscribers += 1;
-    const currentEntry = entry;
-
-    return new Promise((resolve, reject) => {
-      let done = false;
-
-      function detachAndMaybeAbort() {
-        currentEntry.subscribers = Math.max(0, currentEntry.subscribers - 1);
-        if (currentEntry.subscribers === 0 && inFlightByUrl.get(url) === currentEntry) {
-          inFlightByUrl.delete(url);
-          const idx = queue.indexOf(currentEntry);
-          if (idx !== -1) queue.splice(idx, 1);
-          currentEntry.controller.abort();
-        }
-      }
-
-      function onAbort() {
-        if (done) return;
-        done = true;
-        detachAndMaybeAbort();
-        reject(createAbortError());
-      }
-
-      signal?.addEventListener?.("abort", onAbort, { once: true });
-
-      currentEntry.promise.then(
-        (res) => {
-          signal?.removeEventListener?.("abort", onAbort);
-          if (done) return;
-          done = true;
-          resolve(res);
-        },
-        (err) => {
-          signal?.removeEventListener?.("abort", onAbort);
-          if (done) return;
-          done = true;
-          reject(err);
-        }
-      );
-    });
+    return joinFlight(url, entry, signal, true);
   }
 
-  function fetchResource(url, { signal } = {}) {
-    if (signal?.aborted) {
-      return Promise.reject(createAbortError());
-    }
-
-    let entry = inFlightByUrl.get(url);
+  function fetchResource(url, { signal, ifNoneMatch } = {}) {
+    if (signal?.aborted) return Promise.reject(abortErr());
+    const key = `${url}|${ifNoneMatch || ""}`;
+    let entry = inFlight.get(key);
     if (!entry) {
       const controller = new AbortController();
-      const promise = fetchJsonWithRetry(url, { signal: controller.signal }).finally(() => {
-        if (inFlightByUrl.get(url)?.promise === promise) {
-          inFlightByUrl.delete(url);
-        }
-      });
-      promise.catch(() => {});
-      entry = { controller, subscribers: 0, promise };
-      inFlightByUrl.set(url, entry);
-    }
-
-    entry.subscribers += 1;
-    const currentEntry = entry;
-
-    return new Promise((resolve, reject) => {
-      let done = false;
-
-      function onAbort() {
-        if (done) return;
-        done = true;
-        currentEntry.subscribers = Math.max(0, currentEntry.subscribers - 1);
-        if (currentEntry.subscribers === 0 && inFlightByUrl.get(url) === currentEntry) {
-          inFlightByUrl.delete(url);
-          currentEntry.controller.abort();
-        }
-        reject(createAbortError());
-      }
-
-      signal?.addEventListener?.("abort", onAbort, { once: true });
-
-      currentEntry.promise.then(
-        (res) => {
-          signal?.removeEventListener?.("abort", onAbort);
-          if (done) return;
-          done = true;
-          resolve(res);
-        },
-        (err) => {
-          signal?.removeEventListener?.("abort", onAbort);
-          if (done) return;
-          done = true;
-          reject(err);
+      const promise = fetchWithRetry(url, { signal: controller.signal, ifNoneMatch }).finally(
+        () => {
+          if (inFlight.get(key)?.promise === promise) inFlight.delete(key);
         }
       );
-    });
+      promise.catch(() => {});
+      entry = { controller, subscribers: 0, promise };
+      inFlight.set(key, entry);
+    }
+    return joinFlight(key, entry, signal, false);
   }
 
-  return {
-    scheduleApi,
-    fetchResource,
-  };
+  return { scheduleApi, fetchResource };
 }
 
-/**
- * Unified client for AtCoder Problems API v3 (`kenkoooo.com`).
- * Shares a single per-user submission store, interval coverage tracker,
- * and priority-paced request scheduler across Activity Heatmap,
- * Problem Ratings, and User Submissions.
- */
+function waitWithSignal(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(abortErr());
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(abortErr());
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (v) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(v);
+      },
+      (e) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(e);
+      }
+    );
+  });
+}
+
+function extractDifficulties(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const out = {};
+  for (const [id, val] of Object.entries(raw)) {
+    const d = typeof val === "number" ? val : val?.difficulty;
+    if (typeof d === "number" && Number.isFinite(d)) out[id] = d;
+  }
+  return out;
+}
+
+function extractTitles(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  if (!Array.isArray(raw)) return raw;
+  const out = {};
+  for (const item of raw) {
+    if (!item || typeof item.id !== "string" || !item.id) continue;
+    const title = strOr(item.title).trim() || strOr(item.name).trim();
+    if (title) out[item.id] = title;
+  }
+  return out;
+}
+
 export function createProblemsClient({
   fetchJsonImpl = defaultFetchJson,
   chromeStorage = undefined,
@@ -665,12 +473,12 @@ export function createProblemsClient({
   cacheTtlMs = DEFAULT_ACTIVITY_CACHE_TTL_MS,
   modelsCacheTtlMs = DEFAULT_MODELS_CACHE_TTL_MS,
   submissionsCacheTtlMs = DEFAULT_SUBMISSIONS_CACHE_TTL_MS,
-  maxCachedUsers = DEFAULT_MAX_CACHED_USERS,
-  pageDelayMs = DEFAULT_PAGE_DELAY_MS,
-  maxRetries = DEFAULT_MAX_RETRIES,
-  baseBackoffMs = DEFAULT_BASE_BACKOFF_MS,
-  maxPagesPerGap = MAX_PAGES_PER_GAP,
-  maxAllTimePages = MAX_ALL_TIME_PAGES,
+  maxCachedUsers = 20,
+  pageDelayMs = 1050,
+  maxRetries = 2,
+  baseBackoffMs = 1000,
+  maxPagesPerGap = 30,
+  maxAllTimePages = 200,
 } = {}) {
   const kvStore = createKvStore({ chromeStorage, localStorageImpl });
   const scheduler = createApiScheduler({
@@ -683,28 +491,141 @@ export function createProblemsClient({
     baseBackoffMs,
   });
 
-  const userMemoryCache = new Map();
-  const activeIntervalTasksByUser = new Map();
+  const userCache = new Map();
+  const activeTasksByUser = new Map();
   const userListeners = new Map();
-  let userLruIndex = null;
-  let modelsMemoryCache = null;
-  let problemTitlesMemoryCache = null;
+  const resourceCache = new Map();
+  const pendingAsyncSaves = new Set();
+  let asyncFlushScheduled = false;
   let persistChain = Promise.resolve();
 
-  function getUserKey(username) {
-    return `${USER_STORE_PREFIX}${username.toLowerCase()}`;
+  const keyForUser = (lower) => `${USER_PREFIX}${lower}`;
+  const userLru = createLruStore({
+    kvStore,
+    indexKey: USER_INDEX_KEY,
+    keyForId: keyForUser,
+    maxEntries: maxCachedUsers,
+    onEvict: (lower) => userCache.delete(lower),
+  });
+
+  const createEmptyStore = (username) => ({
+    username,
+    savedAt: 0,
+    allTimeSolved: null,
+    allTimeSolvedSavedAt: 0,
+    coveredRanges: [],
+    lastEpochSecond: 0,
+    allTimeComplete: false,
+    submissionsById: new Map(),
+    dailySets: new Map(),
+    solvedSet: new Set(),
+    pendingKeys: new Set(),
+    acIndexDirty: false,
+    sortedSubmissions: null,
+    activityCache: null,
+    solvedCache: null,
+    dirty: false,
+  });
+
+  function addAcToIndexes(store, sub) {
+    if (sub.result !== "AC" || !sub.problem_id) return;
+    store.solvedSet.add(sub.problem_id);
+    const day = toDateKey(sub.epoch_second);
+    let set = store.dailySets.get(day);
+    if (!set) {
+      set = new Set();
+      store.dailySets.set(day, set);
+    }
+    set.add(sub.problem_id);
   }
 
-  function emitUserUpdate(username, store) {
-    const lower = username.toLowerCase();
-    const listeners = userListeners.get(lower);
-    if (!listeners || listeners.size === 0) return;
-    for (const listener of listeners) {
-      try {
-        listener(store);
-      } catch (_) {
-        // Isolate subscriber errors
+  function ensureAcIndexes(store) {
+    if (!store.acIndexDirty) return;
+    store.dailySets.clear();
+    store.solvedSet.clear();
+    for (const sub of store.submissionsById.values()) addAcToIndexes(store, sub);
+    store.acIndexDirty = false;
+  }
+
+  function hydrateStore(username, raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const store = createEmptyStore(typeof raw.username === "string" ? raw.username : username);
+    store.savedAt = numOr(raw.savedAt, 0);
+    store.allTimeSolved = numOr(raw.allTimeSolved, null);
+    store.allTimeSolvedSavedAt = numOr(raw.allTimeSolvedSavedAt, store.savedAt);
+    store.coveredRanges = mergeRanges(raw.coveredRanges);
+    store.lastEpochSecond = numOr(raw.lastEpochSecond, 0);
+    store.allTimeComplete = Boolean(raw.allTimeComplete);
+    const tables = {
+      problems: Array.isArray(raw.problems) ? raw.problems : null,
+      langs: Array.isArray(raw.langs) ? raw.langs : null,
+      results: Array.isArray(raw.results) ? raw.results : null,
+    };
+    if (Array.isArray(raw.submissions)) {
+      for (const item of raw.submissions) {
+        const sub = normalizeSubmission(item, tables);
+        if (!sub) continue;
+        const key = subKey(sub);
+        store.submissionsById.set(key, sub);
+        if (isPendingVerdict(sub.result)) store.pendingKeys.add(key);
+        addAcToIndexes(store, sub);
+        if (sub.epoch_second > store.lastEpochSecond) store.lastEpochSecond = sub.epoch_second;
       }
+    }
+    return store;
+  }
+
+  function upsertBatch(store, batch) {
+    let changed = false;
+    let acChanged = false;
+    for (const rawSub of batch) {
+      const sub = normalizeSubmission(rawSub, null);
+      if (!sub) continue;
+      const key = subKey(sub);
+      const prev = store.submissionsById.get(key);
+      if (
+        !prev ||
+        prev.result !== sub.result ||
+        prev.point !== sub.point ||
+        prev.execution_time !== sub.execution_time
+      ) {
+        store.submissionsById.set(key, sub);
+        changed = true;
+        if (isPendingVerdict(sub.result)) store.pendingKeys.add(key);
+        else store.pendingKeys.delete(key);
+        if (prev?.result === "AC" && sub.result !== "AC") {
+          store.acIndexDirty = true;
+          acChanged = true;
+        } else if (sub.result === "AC" && sub.problem_id) {
+          addAcToIndexes(store, sub);
+          acChanged = true;
+        }
+      }
+      if (sub.epoch_second > store.lastEpochSecond) store.lastEpochSecond = sub.epoch_second;
+    }
+    if (changed) {
+      store.sortedSubmissions = null;
+      store.dirty = true;
+    }
+    if (acChanged) {
+      store.activityCache = null;
+      store.solvedCache = null;
+    }
+    return changed;
+  }
+
+  const invalidateDerived = (store) => {
+    store.activityCache = null;
+    store.solvedCache = null;
+  };
+
+  function emitUserUpdate(username, store) {
+    const listeners = userListeners.get(username.toLowerCase());
+    if (!listeners) return;
+    for (const fn of listeners) {
+      try {
+        fn(store);
+      } catch {}
     }
   }
 
@@ -722,334 +643,187 @@ export function createProblemsClient({
     };
   }
 
-  function readUserLruIndexSync() {
-    if (Array.isArray(userLruIndex)) return userLruIndex;
-    const raw = kvStore.getSync(USER_STORE_INDEX_KEY);
-    userLruIndex = Array.isArray(raw) ? raw.filter((u) => typeof u === "string") : [];
-    return userLruIndex;
-  }
-
-  function evictOldestUserSync(excludeLower) {
-    const index = readUserLruIndexSync();
-    const targetIdx = index.findIndex((u) => u !== excludeLower);
-    if (targetIdx === -1) return false;
-    const [evicted] = index.splice(targetIdx, 1);
-    userMemoryCache.delete(evicted);
-    kvStore.removeSync(getUserKey(evicted));
-    kvStore.setSync(USER_STORE_INDEX_KEY, index);
-    return true;
-  }
-
-  async function evictOldestUserAsync(excludeLower) {
-    const index = readUserLruIndexSync();
-    const targetIdx = index.findIndex((u) => u !== excludeLower);
-    if (targetIdx === -1) return false;
-    const [evicted] = index.splice(targetIdx, 1);
-    userMemoryCache.delete(evicted);
-    await kvStore.remove(getUserKey(evicted));
-    await kvStore.set(USER_STORE_INDEX_KEY, index);
-    return true;
-  }
-
-  function touchUserInLruMemory(lower) {
-    const index = readUserLruIndexSync().filter((u) => u !== lower);
-    index.push(lower);
-    const evictedKeys = [];
-    while (index.length > maxCachedUsers) {
-      const evicted = index.shift();
-      if (evicted && evicted !== lower) {
-        userMemoryCache.delete(evicted);
-        evictedKeys.push(evicted);
-      }
-    }
-    userLruIndex = index;
-    return { index: [...index], evictedKeys };
-  }
-
-  function getOrReadUserStore(username) {
+  function getUserStore(username, create = false) {
     const lower = username.toLowerCase();
-    if (userMemoryCache.has(lower)) {
-      return userMemoryCache.get(lower);
-    }
+    let store = userCache.get(lower);
+    if (store) return store;
     if (!kvStore.isAsync) {
-      const raw = kvStore.getSync(getUserKey(username));
-      const hydrated = hydrateUserStore(username, raw);
-      if (hydrated) {
-        userMemoryCache.set(lower, hydrated);
-        return hydrated;
+      store = hydrateStore(username, kvStore.getSync(keyForUser(lower)));
+      if (store) {
+        userCache.set(lower, store);
+        return store;
       }
     }
-    return null;
+    if (!create) return null;
+    store = createEmptyStore(username);
+    userCache.set(lower, store);
+    return store;
   }
 
-  function getOrCreateUserStore(username) {
-    const existing = getOrReadUserStore(username);
-    if (existing) return existing;
-    const store = createEmptyUserStore(username);
-    userMemoryCache.set(username.toLowerCase(), store);
-    return store;
+  function flushAsyncSaves() {
+    asyncFlushScheduled = false;
+    const keys = Array.from(pendingAsyncSaves);
+    pendingAsyncSaves.clear();
+    for (const lower of keys) {
+      const store = userCache.get(lower);
+      if (!store || !store.dirty) continue;
+      store.dirty = false;
+      const serialized = serializeUserStore(store);
+      persistChain = persistChain.then(() => userLru.writeAsync(lower, serialized));
+    }
   }
 
   function persistUserStore(username, store) {
     const lower = username.toLowerCase();
-    userMemoryCache.set(lower, store);
-    const serialized = serializeUserStore(store);
-
+    userCache.set(lower, store);
     if (!kvStore.isAsync) {
-      const key = getUserKey(username);
-      let stored = false;
-      for (let attempt = 0; attempt <= maxCachedUsers; attempt++) {
-        if (kvStore.setSync(key, serialized)) {
-          stored = true;
-          break;
-        }
-        if (!evictOldestUserSync(lower)) break;
-      }
-      if (stored) {
-        const { index, evictedKeys } = touchUserInLruMemory(lower);
-        for (const evicted of evictedKeys) {
-          kvStore.removeSync(getUserKey(evicted));
-        }
-        kvStore.setSync(USER_STORE_INDEX_KEY, index);
-      }
+      store.dirty = false;
+      userLru.writeSync(lower, serializeUserStore(store));
       return;
     }
-
-    const { index, evictedKeys } = touchUserInLruMemory(lower);
-    persistChain = persistChain.then(async () => {
-      const key = getUserKey(username);
-      let stored = false;
-      for (let attempt = 0; attempt <= maxCachedUsers; attempt++) {
-        if (await kvStore.set(key, serialized)) {
-          stored = true;
-          break;
-        }
-        if (!(await evictOldestUserAsync(lower))) break;
-      }
-      if (stored) {
-        if (evictedKeys.length > 0) {
-          await kvStore.remove(evictedKeys.map((u) => getUserKey(u)));
-        }
-        await kvStore.set(USER_STORE_INDEX_KEY, index);
-      }
-    });
+    store.dirty = true;
+    pendingAsyncSaves.add(lower);
+    if (!asyncFlushScheduled) {
+      asyncFlushScheduled = true;
+      queueMicrotask(flushAsyncSaves);
+    }
   }
 
-  /**
-   * Batch-hydrate `chrome.storage.local` entries for `username` plus shared
-   * resource caches into memory so profile widgets paint immediately with 0 flicker.
-   */
-  async function preload(username) {
+  async function preload(username, { includeModels = true, includeTitles = true } = {}) {
     if (!kvStore.isAsync) return;
     const lower = typeof username === "string" ? username.toLowerCase() : "";
-    const keys = [
-      USER_STORE_INDEX_KEY,
-      PROBLEM_MODELS_CACHE_KEY,
-      PROBLEMS_LIST_CACHE_KEY,
-      LEGACY_MIGRATED_KEY,
-    ];
-    if (lower) {
-      keys.push(getUserKey(lower));
-    }
+    const keys = [USER_INDEX_KEY, MIGRATED_KEY];
+    if (lower) keys.push(keyForUser(lower));
+    if (includeModels) keys.push(MODELS_KEY);
+    if (includeTitles) keys.push(PROBLEMS_KEY);
 
     const items = await kvStore.getMany(keys);
+    userLru.hydrateIndex(items[USER_INDEX_KEY]);
 
-    if (Array.isArray(items[USER_STORE_INDEX_KEY])) {
-      userLruIndex = items[USER_STORE_INDEX_KEY].filter((u) => typeof u === "string");
-    } else if (!Array.isArray(userLruIndex)) {
-      userLruIndex = [];
+    if (lower && !userCache.has(lower) && items[keyForUser(lower)]) {
+      const hydrated = hydrateStore(username, items[keyForUser(lower)]);
+      if (hydrated) userCache.set(lower, hydrated);
     }
-
-    if (lower && !userMemoryCache.has(lower) && items[getUserKey(lower)]) {
-      const hydrated = hydrateUserStore(username, items[getUserKey(lower)]);
-      if (hydrated) {
-        userMemoryCache.set(lower, hydrated);
+    for (const [enabled, key, field] of [
+      [includeModels, MODELS_KEY, "difficulties"],
+      [includeTitles, PROBLEMS_KEY, "titles"],
+    ]) {
+      const p = enabled && !resourceCache.has(key) ? items[key] : null;
+      if (p?.[field]) {
+        resourceCache.set(key, {
+          savedAt: numOr(p.savedAt, 0),
+          etag: strOr(p.etag) || null,
+          data: p[field],
+        });
       }
     }
-
-    if (!modelsMemoryCache && items[PROBLEM_MODELS_CACHE_KEY]?.difficulties) {
-      const parsed = items[PROBLEM_MODELS_CACHE_KEY];
-      modelsMemoryCache = {
-        savedAt: typeof parsed.savedAt === "number" ? parsed.savedAt : 0,
-        difficulties: { ...parsed.difficulties },
-      };
-    }
-
-    if (!problemTitlesMemoryCache && items[PROBLEMS_LIST_CACHE_KEY]?.titles) {
-      const parsed = items[PROBLEMS_LIST_CACHE_KEY];
-      problemTitlesMemoryCache = {
-        savedAt: typeof parsed.savedAt === "number" ? parsed.savedAt : 0,
-        titles: parsed.titles,
-      };
-    }
-
-    if (!items[LEGACY_MIGRATED_KEY]) {
-      cleanupLegacyLocalStorage(LEGACY_LOCALSTORAGE_PREFIXES, LEGACY_LOCALSTORAGE_KEYS);
-      await kvStore.set(LEGACY_MIGRATED_KEY, true);
+    if (!items[MIGRATED_KEY]) {
+      cleanupLegacyLocalStorage(LEGACY_PREFIXES, LEGACY_KEYS);
+      await kvStore.set(MIGRATED_KEY, true);
     }
   }
 
-  function hasRecentCoverage(store, nowMs, ttlMs) {
-    if (store.savedAt <= 0 || nowMs - store.savedAt > ttlMs) return false;
-    const savedAtSec = Math.floor(store.savedAt / 1000);
-    return store.coveredRanges.some(
-      ([, end]) => end >= Math.max(0, savedAtSec - CRAWL_LAG_BUFFER_SEC - 60)
+  const getRecentThreshold = (store) =>
+    Math.max(
+      0,
+      (store.savedAt > 0 ? Math.floor(store.savedAt / 1000) : Math.floor(nowImpl() / 1000)) -
+        CRAWL_LAG_SEC -
+        60
     );
-  }
 
-  function getEffectiveCoverage(store, nowMs, ttlMs, { bypassTtl = false } = {}) {
-    if (bypassTtl) return store.coveredRanges;
-    if (!hasRecentCoverage(store, nowMs, ttlMs)) return store.coveredRanges;
+  function getEffectiveCoverage(store, nowMs, ttlMs, bypassTtl) {
+    if (bypassTtl || store.savedAt <= 0 || nowMs - store.savedAt > ttlMs)
+      return store.coveredRanges;
     const savedAtSec = Math.floor(store.savedAt / 1000);
-    const nowSec = Math.floor(nowMs / 1000);
+    if (
+      !store.coveredRanges.some(([, end]) => end >= Math.max(0, savedAtSec - CRAWL_LAG_SEC - 60))
+    ) {
+      return store.coveredRanges;
+    }
     return mergeRanges([
       ...store.coveredRanges,
-      [Math.max(0, savedAtSec - CRAWL_LAG_BUFFER_SEC - 1), nowSec + 1],
+      [Math.max(0, savedAtSec - CRAWL_LAG_SEC - 1), Math.floor(nowMs / 1000) + 1],
     ]);
   }
 
   function computeOldestLoadedSecond(store) {
     if (store.allTimeComplete) return 0;
-    if (store.coveredRanges.length === 0) return null;
-    const nowSec = Math.floor(nowImpl() / 1000);
-    const refSec = store.savedAt > 0 ? Math.floor(store.savedAt / 1000) : nowSec;
-    const recentThreshold = Math.max(0, refSec - CRAWL_LAG_BUFFER_SEC - 60);
-    const lastRange = store.coveredRanges[store.coveredRanges.length - 1];
-    if (lastRange[1] >= recentThreshold) {
-      return lastRange[0];
+    const last = store.coveredRanges[store.coveredRanges.length - 1];
+    return last && last[1] >= getRecentThreshold(store) ? last[0] : null;
+  }
+
+  function updateAllTimeComplete(store) {
+    const first = store.coveredRanges[0];
+    if (first && first[0] === 0 && first[1] >= getRecentThreshold(store))
+      store.allTimeComplete = true;
+  }
+
+  function computeHeadRefreshStart(store) {
+    let earliestPending = null;
+    for (const key of store.pendingKeys) {
+      const sub = store.submissionsById.get(key);
+      if (sub && (earliestPending == null || sub.epoch_second < earliestPending))
+        earliestPending = sub.epoch_second;
     }
-    return null;
+    const base =
+      store.lastEpochSecond > 0
+        ? store.lastEpochSecond
+        : store.savedAt > 0
+          ? Math.floor(store.savedAt / 1000)
+          : 0;
+    const tailStart = base > 0 ? Math.max(0, base - CRAWL_LAG_SEC) : 0;
+    return earliestPending != null ? Math.min(tailStart, earliestPending) : tailStart;
   }
 
   function buildActivityRecord(store) {
     if (!store) return null;
-    const dailySets = new Map();
-    const allSolved = new Set();
-
-    for (const sub of store.submissionsById.values()) {
-      if (sub.result !== "AC" || !sub.problem_id) continue;
-      allSolved.add(sub.problem_id);
-      const dayKey = toDateKey(sub.epoch_second);
-      let set = dailySets.get(dayKey);
-      if (!set) {
-        set = new Set();
-        dailySets.set(dayKey, set);
-      }
-      set.add(sub.problem_id);
+    ensureAcIndexes(store);
+    if (!store.activityCache) {
+      const dailyProblems = {};
+      for (const [day, set] of store.dailySets.entries()) dailyProblems[day] = Array.from(set);
+      store.activityCache = {
+        username: store.username,
+        savedAt: store.savedAt,
+        allTimeSolved: store.allTimeSolved ?? (store.allTimeComplete ? store.solvedSet.size : null),
+        coveredRanges: store.coveredRanges.map((r) => [...r]),
+        dailyProblems,
+      };
     }
-
-    const dailyProblems = {};
-    for (const [dayKey, set] of dailySets.entries()) {
-      dailyProblems[dayKey] = Array.from(set);
-    }
-
-    return {
-      username: store.username,
-      savedAt: store.savedAt,
-      allTimeSolved:
-        store.allTimeSolved != null
-          ? store.allTimeSolved
-          : store.allTimeComplete
-            ? allSolved.size
-            : null,
-      coveredRanges: store.coveredRanges.map((r) => [...r]),
-      dailyProblems,
-    };
+    return store.activityCache;
   }
 
   function buildSolvedProblemsRecord(store) {
     if (!store) return null;
-    const solved = new Set();
-    for (const sub of store.submissionsById.values()) {
-      if (sub.result === "AC" && sub.problem_id) {
-        solved.add(sub.problem_id);
-      }
+    ensureAcIndexes(store);
+    if (!store.solvedCache) {
+      store.solvedCache = {
+        username: store.username,
+        savedAt: store.savedAt,
+        lastEpochSecond: store.lastEpochSecond,
+        complete: store.allTimeComplete,
+        problemIds: Array.from(store.solvedSet),
+      };
     }
-    return {
-      username: store.username,
-      savedAt: store.savedAt,
-      lastEpochSecond: store.lastEpochSecond,
-      complete: store.allTimeComplete,
-      problemIds: Array.from(solved),
-    };
+    return store.solvedCache;
   }
 
   function buildUserSubmissionsRecord(store) {
     if (!store) return null;
+    if (!store.sortedSubmissions) {
+      store.sortedSubmissions = Array.from(store.submissionsById.values()).sort(
+        (a, b) => b.epoch_second - a.epoch_second || (b.id || 0) - (a.id || 0)
+      );
+    }
     return {
       username: store.username,
       savedAt: store.savedAt,
       lastEpochSecond: store.lastEpochSecond,
       oldestLoadedSecond: computeOldestLoadedSecond(store),
       complete: store.allTimeComplete,
-      submissions: getSortedSubmissions(store).slice(),
+      submissions: store.sortedSubmissions,
     };
   }
 
-  function readCachedActivity(username) {
-    if (!username) return null;
-    const store = getOrReadUserStore(username);
-    return buildActivityRecord(store);
-  }
-
-  function readCachedSolvedProblems(username) {
-    if (!username) return null;
-    const store = getOrReadUserStore(username);
-    return buildSolvedProblemsRecord(store);
-  }
-
-  function readCachedUserSubmissions(username) {
-    if (!username) return null;
-    const store = getOrReadUserStore(username);
-    return buildUserSubmissionsRecord(store);
-  }
-
-  function computeHeadRefreshStart(store) {
-    let earliestPending = null;
-    for (const sub of store.submissionsById.values()) {
-      if (isPendingResult(sub.result)) {
-        if (earliestPending == null || sub.epoch_second < earliestPending) {
-          earliestPending = sub.epoch_second;
-        }
-      }
-    }
-
-    let tailStart = 0;
-    if (store.lastEpochSecond > 0) {
-      tailStart = Math.max(0, store.lastEpochSecond - CRAWL_LAG_BUFFER_SEC);
-    } else if (store.savedAt > 0) {
-      tailStart = Math.max(0, Math.floor(store.savedAt / 1000) - CRAWL_LAG_BUFFER_SEC);
-    }
-
-    return earliestPending != null ? Math.min(tailStart, earliestPending) : tailStart;
-  }
-
-  function getUserActiveTasks(lower) {
-    let tasks = activeIntervalTasksByUser.get(lower);
-    if (!tasks) {
-      tasks = [];
-      activeIntervalTasksByUser.set(lower, tasks);
-    }
-    return tasks;
-  }
-
-  function updateAllTimeCompleteFlag(store) {
-    const nowSec = Math.floor(nowImpl() / 1000);
-    const refSec = store.savedAt > 0 ? Math.floor(store.savedAt / 1000) : nowSec;
-    const recentThreshold = Math.max(0, refSec - CRAWL_LAG_BUFFER_SEC - 60);
-    if (
-      store.coveredRanges.length > 0 &&
-      store.coveredRanges[0][0] === 0 &&
-      store.coveredRanges[0][1] >= recentThreshold
-    ) {
-      store.allTimeComplete = true;
-    }
-  }
-
-  /**
-   * Fetch one contiguous half-open interval `[gapStart, gapEnd)` for `username`,
-   * updating `store` and `coveredRanges` progressively after each 500-item page.
-   */
   async function paginateInterval(
     username,
     store,
@@ -1058,143 +832,88 @@ export function createProblemsClient({
     { priority = 1, maxPages = maxPagesPerGap, signal, onProgress } = {}
   ) {
     let cursor = Math.max(0, Math.floor(gapStart));
-    let pagesFetched = 0;
+    let pages = 0;
     let fetchedRequests = 0;
     let hadError = false;
     let completed = false;
-    let reachedEndOfHistory = false;
+    let dirtyInLoop = false;
 
-    while (cursor < gapEnd && pagesFetched < maxPages) {
-      if (signal?.aborted) {
-        throw createAbortError();
-      }
-
-      const url = `${API_BASE}/user/submissions?user=${encodeURIComponent(username)}&from_second=${cursor}`;
-      fetchedRequests += 1;
-      pagesFetched += 1;
-
-      const resp = await scheduler.scheduleApi(url, { priority, signal });
-      if (!resp?.ok || !Array.isArray(resp.data)) {
-        hadError = true;
-        break;
-      }
-
-      const nowSec = Math.floor(nowImpl() / 1000);
-      const safeRecentEndSec = Math.max(0, nowSec - CRAWL_LAG_BUFFER_SEC);
-      const batch = resp.data;
-
-      if (batch.length === 0) {
-        completed = true;
-        reachedEndOfHistory = true;
-        const coveredEnd = Math.max(Math.min(gapEnd, safeRecentEndSec), safeRecentEndSec);
-        if (coveredEnd > gapStart) {
-          store.coveredRanges = mergeRanges([...store.coveredRanges, [gapStart, coveredEnd]]);
+    try {
+      while (cursor < gapEnd && pages < maxPages) {
+        if (signal?.aborted) throw abortErr();
+        fetchedRequests += 1;
+        pages += 1;
+        const resp = await scheduler.scheduleApi(
+          `${API_BASE}/user/submissions?user=${encodeURIComponent(username)}&from_second=${cursor}`,
+          { priority, signal }
+        );
+        if (!resp?.ok || !Array.isArray(resp.data)) {
+          hadError = true;
+          break;
         }
-        updateAllTimeCompleteFlag(store);
-        persistUserStore(username, store);
-        emitUserUpdate(username, store);
+        const safeEnd = Math.max(0, Math.floor(nowImpl() / 1000) - CRAWL_LAG_SEC);
+        const batch = resp.data;
+        if (batch.length > 0 && upsertBatch(store, batch)) dirtyInLoop = true;
+        const last = batch[batch.length - 1];
+        const lastEpoch = last ? numOr(last.epoch_second ?? last[1], null) : null;
+
+        if (batch.length < PAGE_SIZE || lastEpoch == null || lastEpoch >= gapEnd) {
+          completed = true;
+          const coveredEnd =
+            batch.length < PAGE_SIZE || lastEpoch == null ? safeEnd : Math.min(gapEnd, safeEnd);
+          if (coveredEnd > gapStart)
+            store.coveredRanges = mergeRanges([...store.coveredRanges, [gapStart, coveredEnd]]);
+          updateAllTimeComplete(store);
+          invalidateDerived(store);
+          dirtyInLoop = true;
+          onProgress?.(store);
+          break;
+        }
+
+        const partialEnd = Math.min(lastEpoch, safeEnd);
+        if (partialEnd > gapStart) {
+          store.coveredRanges = mergeRanges([...store.coveredRanges, [gapStart, partialEnd]]);
+          invalidateDerived(store);
+          dirtyInLoop = true;
+        }
         onProgress?.(store);
-        break;
+        cursor = lastEpoch > cursor ? lastEpoch : lastEpoch + 1;
       }
-
-      upsertBatchIntoStore(store, batch);
-
-      const lastSub = batch[batch.length - 1];
-      const lastEpoch = typeof lastSub?.epoch_second === "number" ? lastSub.epoch_second : null;
-
-      if (lastEpoch == null || batch.length < SUBMISSIONS_PAGE_SIZE) {
-        completed = true;
-        reachedEndOfHistory = true;
-        const coveredEnd = Math.max(Math.min(gapEnd, safeRecentEndSec), safeRecentEndSec);
-        if (coveredEnd > gapStart) {
-          store.coveredRanges = mergeRanges([...store.coveredRanges, [gapStart, coveredEnd]]);
-        }
-        updateAllTimeCompleteFlag(store);
-        persistUserStore(username, store);
-        emitUserUpdate(username, store);
-        onProgress?.(store);
-        break;
-      }
-
-      if (lastEpoch >= gapEnd) {
-        completed = true;
-        const coveredEnd = Math.min(gapEnd, safeRecentEndSec);
-        if (coveredEnd > gapStart) {
-          store.coveredRanges = mergeRanges([...store.coveredRanges, [gapStart, coveredEnd]]);
-        }
-        updateAllTimeCompleteFlag(store);
-        persistUserStore(username, store);
-        emitUserUpdate(username, store);
-        onProgress?.(store);
-        break;
-      }
-
-      // Advance cursor safely: re-read boundary second when progress was made
-      // so same-second submissions across the 500-item page boundary are never dropped.
-      const nextCursor = lastEpoch > cursor ? lastEpoch : lastEpoch + 1;
-      if (lastEpoch > gapStart) {
-        const partialCoveredEnd = Math.min(lastEpoch, safeRecentEndSec);
-        if (partialCoveredEnd > gapStart) {
-          store.coveredRanges = mergeRanges([
-            ...store.coveredRanges,
-            [gapStart, partialCoveredEnd],
-          ]);
-        }
-      }
-      persistUserStore(username, store);
-      emitUserUpdate(username, store);
-      onProgress?.(store);
-      cursor = nextCursor;
+    } catch (err) {
+      if (dirtyInLoop) persistUserStore(username, store);
+      throw err;
     }
 
-    return {
-      ok: !hadError && completed,
-      hadError,
-      completed,
-      reachedPageCap: !hadError && !completed && pagesFetched >= maxPages,
-      reachedEndOfHistory,
-      fetchedRequests,
-    };
+    const hitPageCap = !hadError && !completed && pages >= maxPages;
+    if (dirtyInLoop && (hadError || hitPageCap)) persistUserStore(username, store);
+    return { ok: !hadError && completed, hadError, hitPageCap, fetchedRequests };
   }
 
-  /**
-   * Coordinate fetching `[startSec, endSec)` across concurrent callers for the same user.
-   * Deduplicates overlapping in-flight intervals so Activity Heatmap, Problem Ratings,
-   * and User Submissions never fetch the same time range twice.
-   */
-  async function syncIntervals(
-    username,
-    store,
-    gaps,
-    { priority = 1, maxPages = maxPagesPerGap, signal, onProgress } = {}
-  ) {
+  async function syncIntervals(username, store, gaps, opts = {}) {
     const lower = username.toLowerCase();
-    const activeTasks = getUserActiveTasks(lower);
-    let totalFetchedRequests = 0;
+    let activeTasks = activeTasksByUser.get(lower);
+    if (!activeTasks) {
+      activeTasks = [];
+      activeTasksByUser.set(lower, activeTasks);
+    }
+    let fetchedRequests = 0;
     let hadError = false;
     let hitPageCap = false;
-
     const myTasks = [];
-    const awaitedSiblingTasks = [];
+    const siblings = [];
 
     for (const [rawStart, rawEnd] of gaps) {
-      const claimedRanges = activeTasks.map((t) => [t.start, t.end]);
-      const unclaimedSubGaps = subtractCoveredRanges(rawStart, rawEnd, claimedRanges);
-
-      for (const task of activeTasks) {
-        if (task.end > rawStart && task.start < rawEnd && !awaitedSiblingTasks.includes(task)) {
-          awaitedSiblingTasks.push(task);
-        }
+      const unclaimed = subtractCoveredRanges(
+        rawStart,
+        rawEnd,
+        activeTasks.map((t) => [t.start, t.end])
+      );
+      for (const t of activeTasks) {
+        if (t.end > rawStart && t.start < rawEnd && !siblings.includes(t)) siblings.push(t);
       }
-
-      for (const [subStart, subEnd] of unclaimedSubGaps) {
+      for (const [subStart, subEnd] of unclaimed) {
         const task = { start: subStart, end: subEnd, promise: null };
-        task.promise = paginateInterval(username, store, subStart, subEnd, {
-          priority,
-          maxPages,
-          signal,
-          onProgress,
-        }).finally(() => {
+        task.promise = paginateInterval(username, store, subStart, subEnd, opts).finally(() => {
           const idx = activeTasks.indexOf(task);
           if (idx !== -1) activeTasks.splice(idx, 1);
         });
@@ -1203,70 +922,36 @@ export function createProblemsClient({
       }
     }
 
-    for (const task of myTasks) {
-      const res = await task.promise;
-      totalFetchedRequests += res.fetchedRequests;
-      if (res.hadError) hadError = true;
-      if (res.reachedPageCap) hitPageCap = true;
-    }
+    const absorb = (r) => {
+      fetchedRequests += r.fetchedRequests;
+      if (r.hadError) hadError = true;
+      if (r.hitPageCap) hitPageCap = true;
+    };
+    for (const task of myTasks) absorb(await task.promise);
 
-    // Wait for overlapping sibling intervals (respecting our own abort signal)
-    if (awaitedSiblingTasks.length > 0) {
+    if (siblings.length > 0) {
       await Promise.all(
-        awaitedSiblingTasks.map((task) =>
+        siblings.map((t) =>
           waitWithSignal(
-            task.promise.catch(() => null),
-            signal
+            t.promise.catch(() => null),
+            opts.signal
           )
         )
       );
-      // If a sibling aborted or failed before covering its slice, finish any remaining gaps
-      if (!signal?.aborted && !hadError) {
-        const nowSec = Math.floor(nowImpl() / 1000);
-        const safeRecentEndSec = Math.max(0, nowSec - CRAWL_LAG_BUFFER_SEC);
+      if (!opts.signal?.aborted && !hadError) {
+        const safeEnd = Math.max(0, Math.floor(nowImpl() / 1000) - CRAWL_LAG_SEC);
         for (const [rawStart, rawEnd] of gaps) {
-          const clampedEnd = Math.min(rawEnd, safeRecentEndSec);
-          if (clampedEnd <= rawStart) continue;
-          const leftover = subtractCoveredRanges(rawStart, clampedEnd, store.coveredRanges);
-          for (const [leftStart, leftEnd] of leftover) {
-            const res = await paginateInterval(username, store, leftStart, leftEnd, {
-              priority,
-              maxPages,
-              signal,
-              onProgress,
-            });
-            totalFetchedRequests += res.fetchedRequests;
-            if (res.hadError) hadError = true;
-            if (res.reachedPageCap) hitPageCap = true;
+          const clamped = Math.min(rawEnd, safeEnd);
+          if (clamped <= rawStart) continue;
+          for (const [ls, le] of subtractCoveredRanges(rawStart, clamped, store.coveredRanges)) {
+            absorb(await paginateInterval(username, store, ls, le, opts));
           }
         }
       }
     }
-
-    return {
-      ok: !hadError && !hitPageCap,
-      hadError,
-      hitPageCap,
-      fetchedRequests: totalFetchedRequests,
-    };
+    return { ok: !hadError && !hitPageCap, hadError, hitPageCap, fetchedRequests };
   }
 
-  async function fetchAllTimeSolved(username, { priority = 0, signal } = {}) {
-    const url = `${API_BASE}/user/ac_rank?user=${encodeURIComponent(username)}`;
-    const result = await scheduler.scheduleApi(url, { priority, signal });
-    if (!result?.ok || !result.data || typeof result.data.count !== "number") {
-      if (result?.status === 404) {
-        return { ok: true, count: 0 };
-      }
-      return { ok: false, count: null, status: result?.status ?? 0 };
-    }
-    return { ok: true, count: result.data.count };
-  }
-
-  /**
-   * Ensure the user's unified cache covers `[startSec, endSec)` and (optionally)
-   * refresh all-time solved count if missing or past the 12-hour TTL.
-   */
   async function ensureRangeLoaded(
     username,
     {
@@ -1280,12 +965,10 @@ export function createProblemsClient({
     } = {}
   ) {
     const nowMs = nowImpl();
-    const nowSec = Math.floor(nowMs / 1000);
-    const safeRecentEndSec = Math.max(0, nowSec - CRAWL_LAG_BUFFER_SEC);
+    const safeEnd = Math.max(0, Math.floor(nowMs / 1000) - CRAWL_LAG_SEC);
     const targetStart = Math.max(0, Math.floor(startSec));
     const targetEnd = Math.max(targetStart, Math.floor(endSec));
-
-    const store = getOrCreateUserStore(username);
+    const store = getUserStore(username, true);
 
     const isAllTimeFresh =
       !forceRefresh &&
@@ -1293,52 +976,48 @@ export function createProblemsClient({
       store.allTimeSolvedSavedAt > 0 &&
       nowMs - store.allTimeSolvedSavedAt <= cacheTtlMs;
 
-    const effectiveCoverage = getEffectiveCoverage(store, nowMs, cacheTtlMs, {
-      bypassTtl: forceRefresh,
-    });
+    const gaps = forceRefresh
+      ? targetEnd >= safeEnd && store.coveredRanges.length > 0
+        ? mergeRanges([
+            ...subtractCoveredRanges(targetStart, targetEnd, store.coveredRanges),
+            [Math.max(targetStart, computeHeadRefreshStart(store)), targetEnd],
+          ])
+        : [[targetStart, targetEnd]]
+      : subtractCoveredRanges(
+          targetStart,
+          targetEnd,
+          getEffectiveCoverage(store, nowMs, cacheTtlMs, false)
+        );
 
-    let gaps;
-    if (forceRefresh) {
-      if (targetEnd >= safeRecentEndSec && store.coveredRanges.length > 0) {
-        // Refreshing a rolling/current window: fill uncovered gaps + refresh recent delta tail
-        const missing = subtractCoveredRanges(targetStart, targetEnd, store.coveredRanges);
-        const tailStart = Math.max(targetStart, computeHeadRefreshStart(store));
-        gaps = mergeRanges([...missing, [tailStart, targetEnd]]);
-      } else {
-        gaps = [[targetStart, targetEnd]];
-      }
-    } else {
-      gaps = subtractCoveredRanges(targetStart, targetEnd, effectiveCoverage);
-    }
-
-    const needsAllTime = includeAllTime && !isAllTimeFresh;
-
+    const needsAllTime = includeAllTime && !isAllTimeFresh && !store.allTimeComplete;
     if (gaps.length === 0 && !needsAllTime) {
-      return {
-        ok: true,
-        record: buildActivityRecord(store),
-        fetchedRequests: 0,
-        fromCache: true,
-      };
+      return { ok: true, record: buildActivityRecord(store), fetchedRequests: 0, fromCache: true };
     }
 
     onFetchStart?.();
-
     let fetchedRequests = 0;
     let hadError = false;
     let hitPageCap = false;
 
-    // Schedule `ac_rank` (priority 0) and interval sync (priority 1) together so
-    // the requested range is claimed synchronously before any concurrent all-time backfill.
     const allTimePromise = needsAllTime
       ? (async () => {
           fetchedRequests += 1;
-          const acResult = await fetchAllTimeSolved(username, { priority: 0, signal });
-          if (acResult.ok && typeof acResult.count === "number") {
-            store.allTimeSolved = acResult.count;
+          const res = await scheduler.scheduleApi(
+            `${API_BASE}/user/ac_rank?user=${encodeURIComponent(username)}`,
+            {
+              priority: 0,
+              signal,
+            }
+          );
+          if (res?.ok && typeof res.data?.count === "number") {
+            store.allTimeSolved = res.data.count;
             store.allTimeSolvedSavedAt = nowImpl();
-            persistUserStore(username, store);
-            emitUserUpdate(username, store);
+            invalidateDerived(store);
+            onProgress?.(buildActivityRecord(store));
+          } else if (res?.status === 404) {
+            store.allTimeSolved = 0;
+            store.allTimeSolvedSavedAt = nowImpl();
+            invalidateDerived(store);
             onProgress?.(buildActivityRecord(store));
           } else {
             hadError = true;
@@ -1352,28 +1031,28 @@ export function createProblemsClient({
             priority: 1,
             maxPages: maxPagesPerGap,
             signal,
-            onProgress: (updatedStore) => {
-              onProgress?.(buildActivityRecord(updatedStore));
-            },
-          }).then((syncRes) => {
-            fetchedRequests += syncRes.fetchedRequests;
-            if (syncRes.hadError) hadError = true;
-            if (syncRes.hitPageCap) hitPageCap = true;
+            onProgress: (s) => onProgress?.(buildActivityRecord(s)),
+          }).then((r) => {
+            fetchedRequests += r.fetchedRequests;
+            if (r.hadError) hadError = true;
+            if (r.hitPageCap) hitPageCap = true;
           })
         : Promise.resolve();
 
     await Promise.all([allTimePromise, rangePromise]);
 
     if (!hadError && !hitPageCap) {
-      if (targetEnd >= safeRecentEndSec || needsAllTime) {
-        store.savedAt = nowImpl();
+      if (targetEnd >= safeEnd || needsAllTime) store.savedAt = nowImpl();
+      updateAllTimeComplete(store);
+      if (store.allTimeComplete) {
+        ensureAcIndexes(store);
+        store.allTimeSolved = store.solvedSet.size;
+        store.allTimeSolvedSavedAt = nowImpl();
       }
-      updateAllTimeCompleteFlag(store);
+      invalidateDerived(store);
     }
-
     persistUserStore(username, store);
     emitUserUpdate(username, store);
-
     return {
       ok: !hadError && !hitPageCap,
       record: buildActivityRecord(store),
@@ -1382,27 +1061,18 @@ export function createProblemsClient({
     };
   }
 
-  /**
-   * Ensure the user's all-time submissions (`[0, now)`) are loaded in the unified store
-   * and return the derived unique accepted `problem_id` record.
-   * Automatically skips intervals already covered or currently being fetched by other widgets.
-   */
   async function ensureAllTimeSolvedProblemsLoaded(
     username,
     { forceRefresh = false, signal, onFetchStart, onProgress } = {}
   ) {
     const nowMs = nowImpl();
-    const nowSec = Math.floor(nowMs / 1000);
-
-    const store = getOrCreateUserStore(username);
-
-    const isFresh =
+    const store = getUserStore(username, true);
+    if (
       !forceRefresh &&
       store.allTimeComplete &&
       store.savedAt > 0 &&
-      nowMs - store.savedAt <= cacheTtlMs;
-
-    if (isFresh) {
+      nowMs - store.savedAt <= cacheTtlMs
+    ) {
       return {
         ok: true,
         record: buildSolvedProblemsRecord(store),
@@ -1410,94 +1080,98 @@ export function createProblemsClient({
         fromCache: true,
       };
     }
-
     onFetchStart?.();
-
-    const targetEnd = nowSec + 1;
-    let gaps;
-    if (store.allTimeComplete) {
-      // Incremental head refresh from lastEpochSecond - CRAWL_LAG_BUFFER_SEC (or earliest pending)
-      const refreshStart = computeHeadRefreshStart(store);
-      gaps = [[refreshStart, targetEnd]];
-    } else {
-      const effectiveCoverage = getEffectiveCoverage(store, nowMs, cacheTtlMs, {
-        bypassTtl: forceRefresh,
-      });
-      gaps = subtractCoveredRanges(0, targetEnd, effectiveCoverage);
-      if (forceRefresh && store.coveredRanges.length > 0) {
-        const refreshStart = computeHeadRefreshStart(store);
-        gaps = mergeRanges([...gaps, [refreshStart, targetEnd]]);
-      }
+    const targetEnd = Math.floor(nowMs / 1000) + 1;
+    let gaps = store.allTimeComplete
+      ? [[computeHeadRefreshStart(store), targetEnd]]
+      : subtractCoveredRanges(
+          0,
+          targetEnd,
+          getEffectiveCoverage(store, nowMs, cacheTtlMs, forceRefresh)
+        );
+    if (!store.allTimeComplete && forceRefresh && store.coveredRanges.length > 0) {
+      gaps = mergeRanges([...gaps, [computeHeadRefreshStart(store), targetEnd]]);
     }
 
-    const syncRes = await syncIntervals(username, store, gaps, {
+    const res = await syncIntervals(username, store, gaps, {
       priority: 2,
       maxPages: maxAllTimePages,
       signal,
-      onProgress: (updatedStore) => {
-        onProgress?.(buildSolvedProblemsRecord(updatedStore));
-      },
+      onProgress: (s) => onProgress?.(buildSolvedProblemsRecord(s)),
     });
-
-    if (syncRes.ok) {
+    if (res.ok) {
       store.savedAt = nowImpl();
       store.allTimeComplete = true;
-      updateAllTimeCompleteFlag(store);
+      ensureAcIndexes(store);
+      store.allTimeSolved = store.solvedSet.size;
+      store.allTimeSolvedSavedAt = store.savedAt;
+      invalidateDerived(store);
     }
-
     persistUserStore(username, store);
     emitUserUpdate(username, store);
-
     return {
-      ok: syncRes.ok,
+      ok: res.ok,
       record: buildSolvedProblemsRecord(store),
-      fetchedRequests: syncRes.fetchedRequests,
+      fetchedRequests: res.fetchedRequests,
       fromCache: false,
     };
   }
 
-  function nextOlderWindowStart(currentOldestSec, nowSec) {
+  function nextOlderStart(currentOldestSec, nowSec) {
     if (currentOldestSec === 0) return 0;
-    if (currentOldestSec == null) {
-      return Math.max(0, nowSec - LOOKBACK_STEPS_SEC[0]);
-    }
+    if (currentOldestSec == null) return Math.max(0, nowSec - LOOKBACK_STEPS_SEC[0]);
     const elapsed = Math.max(0, nowSec - currentOldestSec);
     for (const step of LOOKBACK_STEPS_SEC) {
-      if (step > elapsed + DAY_SEC) {
-        return Math.max(0, nowSec - step);
-      }
+      if (step > elapsed + DAY_SEC) return Math.max(0, nowSec - step);
     }
-    // Step backward in 2-year chunks until AtCoder's launch year (2012), then 0.
     const nextChunk = currentOldestSec - 730 * DAY_SEC;
-    if (nextChunk <= ATCODER_LAUNCH_EPOCH_SEC) {
-      return 0;
-    }
-    return nextChunk;
+    return nextChunk <= ATCODER_LAUNCH_SEC ? 0 : nextChunk;
   }
 
-  /**
-   * Load the user's most recent submissions using expanding backward time windows
-   * (`30d -> 180d -> 1y -> 2y -> 4y -> ... -> 0`) until at least `minCount` submissions are loaded.
-   * Reuses any intervals already fetched by Activity Heatmap or Problem Ratings.
-   */
+  async function stepBackwardWindows(username, store, nowSec, targetSize, { signal, onProgress }) {
+    let fetchedRequests = 0;
+    let hadError = false;
+    let hitPageCap = false;
+    while (!hadError && !hitPageCap && store.submissionsById.size < targetSize) {
+      const prevOldest = computeOldestLoadedSecond(store);
+      if (prevOldest === 0) break;
+      const nextStart = nextOlderStart(prevOldest, nowSec);
+      const gaps = subtractCoveredRanges(nextStart, prevOldest ?? nowSec + 1, store.coveredRanges);
+      if (gaps.length === 0) {
+        if (nextStart === 0) {
+          store.allTimeComplete = true;
+          updateAllTimeComplete(store);
+        }
+        break;
+      }
+      const res = await syncIntervals(username, store, gaps, {
+        priority: 0,
+        maxPages: maxPagesPerGap,
+        signal,
+        onProgress: (s) => onProgress?.(buildUserSubmissionsRecord(s)),
+      });
+      fetchedRequests += res.fetchedRequests;
+      if (res.hadError) hadError = true;
+      if (res.hitPageCap) hitPageCap = true;
+      if (res.ok && nextStart === 0) store.allTimeComplete = true;
+    }
+    return { fetchedRequests, hadError, hitPageCap };
+  }
+
   async function ensureRecentUserSubmissionsLoaded(
     username,
     { minCount = 25, forceRefresh = false, signal, onFetchStart, onProgress } = {}
   ) {
     const nowMs = nowImpl();
     const nowSec = Math.floor(nowMs / 1000);
-
-    const store = getOrCreateUserStore(username);
-
+    const store = getUserStore(username, true);
     const currentOldest = computeOldestLoadedSecond(store);
-    const hasEnough = store.submissionsById.size >= minCount || currentOldest === 0;
-    const isFresh =
+    if (
       !forceRefresh &&
-      hasEnough &&
+      (store.submissionsById.size >= minCount || currentOldest === 0) &&
       store.savedAt > 0 &&
-      nowMs - store.savedAt <= submissionsCacheTtlMs;
-
-    if (isFresh) {
+      nowMs - store.savedAt <= submissionsCacheTtlMs
+    ) {
       return {
         ok: true,
         record: buildUserSubmissionsRecord(store),
@@ -1505,70 +1179,42 @@ export function createProblemsClient({
         fromCache: true,
       };
     }
-
     onFetchStart?.();
-
     let fetchedRequests = 0;
     let hadError = false;
     let hitPageCap = false;
-
-    // 1. If we already have a recent window loaded (including a 0-submission user with savedAt > 0),
-    // refresh the head incrementally first.
     if (currentOldest != null) {
-      const refreshStart = computeHeadRefreshStart(store);
-      const headRes = await syncIntervals(username, store, [[refreshStart, nowSec + 1]], {
-        priority: 0,
-        maxPages: maxPagesPerGap,
-        signal,
-        onProgress: (updatedStore) => {
-          onProgress?.(buildUserSubmissionsRecord(updatedStore));
-        },
-      });
-      fetchedRequests += headRes.fetchedRequests;
-      if (headRes.hadError) hadError = true;
-      if (headRes.hitPageCap) hitPageCap = true;
-    }
-
-    // 2. Step backward in time windows until we have at least `minCount` submissions or reach 0.
-    while (!hadError && !hitPageCap && store.submissionsById.size < minCount) {
-      const prevOldest = computeOldestLoadedSecond(store);
-      if (prevOldest === 0) break;
-
-      const nextStart = nextOlderWindowStart(prevOldest, nowSec);
-      const windowEnd = prevOldest != null ? prevOldest : nowSec + 1;
-      const gaps = subtractCoveredRanges(nextStart, windowEnd, store.coveredRanges);
-      if (gaps.length === 0) {
-        if (nextStart === 0) {
-          store.allTimeComplete = true;
-          updateAllTimeCompleteFlag(store);
+      const head = await syncIntervals(
+        username,
+        store,
+        [[computeHeadRefreshStart(store), nowSec + 1]],
+        {
+          priority: 0,
+          maxPages: maxPagesPerGap,
+          signal,
+          onProgress: (s) => onProgress?.(buildUserSubmissionsRecord(s)),
         }
-        break;
-      }
-
-      const stepRes = await syncIntervals(username, store, gaps, {
-        priority: 0,
-        maxPages: maxPagesPerGap,
-        signal,
-        onProgress: (updatedStore) => {
-          onProgress?.(buildUserSubmissionsRecord(updatedStore));
-        },
-      });
-      fetchedRequests += stepRes.fetchedRequests;
-      if (stepRes.hadError) hadError = true;
-      if (stepRes.hitPageCap) hitPageCap = true;
-      if (stepRes.ok && nextStart === 0) {
-        store.allTimeComplete = true;
-      }
+      );
+      fetchedRequests += head.fetchedRequests;
+      hadError = head.hadError;
+      hitPageCap = head.hitPageCap;
     }
-
+    if (!hadError && !hitPageCap) {
+      const step = await stepBackwardWindows(username, store, nowSec, minCount, {
+        signal,
+        onProgress,
+      });
+      fetchedRequests += step.fetchedRequests;
+      hadError = step.hadError;
+      hitPageCap = step.hitPageCap;
+    }
     if (!hadError && !hitPageCap) {
       store.savedAt = nowImpl();
-      updateAllTimeCompleteFlag(store);
+      updateAllTimeComplete(store);
+      invalidateDerived(store);
     }
-
     persistUserStore(username, store);
     emitUserUpdate(username, store);
-
     return {
       ok: !hadError && !hitPageCap,
       record: buildUserSubmissionsRecord(store),
@@ -1577,17 +1223,11 @@ export function createProblemsClient({
     };
   }
 
-  /**
-   * Step backward one or more time windows to load at least `targetAdditional` older submissions.
-   * Deliberately does NOT touch `store.savedAt` so head freshness TTL stays accurate.
-   */
   async function loadOlderUserSubmissions(
     username,
     { targetAdditional = 25, signal, onFetchStart, onProgress } = {}
   ) {
-    const nowSec = Math.floor(nowImpl() / 1000);
-    const store = getOrCreateUserStore(username);
-
+    const store = getUserStore(username, true);
     if (computeOldestLoadedSecond(store) === 0) {
       return {
         ok: true,
@@ -1596,214 +1236,110 @@ export function createProblemsClient({
         fromCache: true,
       };
     }
-
     onFetchStart?.();
-
-    const initialCount = store.submissionsById.size;
-    let fetchedRequests = 0;
-    let hadError = false;
-    let hitPageCap = false;
-
-    while (
-      !hadError &&
-      !hitPageCap &&
-      store.submissionsById.size - initialCount < targetAdditional
-    ) {
-      const prevOldest = computeOldestLoadedSecond(store);
-      if (prevOldest === 0) break;
-
-      const nextStart = nextOlderWindowStart(prevOldest, nowSec);
-      const windowEnd = prevOldest != null ? prevOldest : nowSec + 1;
-      const gaps = subtractCoveredRanges(nextStart, windowEnd, store.coveredRanges);
-
-      if (gaps.length === 0) {
-        if (nextStart === 0) {
-          store.allTimeComplete = true;
-          break;
-        }
-        break;
-      }
-
-      const stepRes = await syncIntervals(username, store, gaps, {
-        priority: 0,
-        maxPages: maxPagesPerGap,
-        signal,
-        onProgress: (updatedStore) => {
-          onProgress?.(buildUserSubmissionsRecord(updatedStore));
-        },
-      });
-      fetchedRequests += stepRes.fetchedRequests;
-      if (stepRes.hadError) hadError = true;
-      if (stepRes.hitPageCap) hitPageCap = true;
-      if (stepRes.ok && nextStart === 0) {
-        store.allTimeComplete = true;
-      }
-    }
-
-    updateAllTimeCompleteFlag(store);
+    const res = await stepBackwardWindows(
+      username,
+      store,
+      Math.floor(nowImpl() / 1000),
+      store.submissionsById.size + targetAdditional,
+      { signal, onProgress }
+    );
+    updateAllTimeComplete(store);
+    invalidateDerived(store);
     persistUserStore(username, store);
     emitUserUpdate(username, store);
-
     return {
-      ok: !hadError && !hitPageCap,
+      ok: !res.hadError && !res.hitPageCap,
       record: buildUserSubmissionsRecord(store),
-      fetchedRequests,
+      fetchedRequests: res.fetchedRequests,
       fromCache: false,
     };
   }
 
-  function readCachedProblemModels() {
-    if (modelsMemoryCache) {
+  function readCachedResource(cacheKey, fieldName) {
+    let cached = resourceCache.get(cacheKey);
+    if (!cached && !kvStore.isAsync) {
+      const parsed = kvStore.getSync(cacheKey);
+      if (parsed && typeof parsed === "object" && parsed[fieldName]) {
+        cached = {
+          savedAt: numOr(parsed.savedAt, 0),
+          etag: strOr(parsed.etag) || null,
+          data: parsed[fieldName],
+        };
+        resourceCache.set(cacheKey, cached);
+      }
+    }
+    return cached ? { savedAt: cached.savedAt, etag: cached.etag, [fieldName]: cached.data } : null;
+  }
+
+  function saveResource(cacheKey, fieldName, entry) {
+    resourceCache.set(cacheKey, {
+      savedAt: entry.savedAt,
+      etag: entry.etag,
+      data: entry[fieldName],
+    });
+    if (!kvStore.isAsync) kvStore.setSync(cacheKey, entry);
+    else persistChain = persistChain.then(() => kvStore.set(cacheKey, entry));
+  }
+
+  async function ensureResourceLoaded(
+    cacheKey,
+    url,
+    fieldName,
+    transform,
+    { forceRefresh = false, signal } = {}
+  ) {
+    const nowMs = nowImpl();
+    const cached = readCachedResource(cacheKey, fieldName);
+    if (
+      !forceRefresh &&
+      cached &&
+      cached.savedAt > 0 &&
+      nowMs - cached.savedAt <= modelsCacheTtlMs
+    ) {
+      return { ok: true, [fieldName]: cached[fieldName], fromCache: true };
+    }
+    const resp = await scheduler.fetchResource(url, {
+      signal,
+      ifNoneMatch: cached?.etag || undefined,
+    });
+    if (resp?.ok && (resp.status === 304 || resp.notModified) && cached) {
+      saveResource(cacheKey, fieldName, {
+        savedAt: nowMs,
+        etag: resp.etag || cached.etag,
+        [fieldName]: cached[fieldName],
+      });
+      return { ok: true, [fieldName]: cached[fieldName], fromCache: true };
+    }
+    const transformed = resp?.ok ? transform(resp.data) : null;
+    if (!transformed)
       return {
-        savedAt: modelsMemoryCache.savedAt,
-        difficulties: { ...modelsMemoryCache.difficulties },
+        ok: false,
+        [fieldName]: cached ? cached[fieldName] : {},
+        fromCache: Boolean(cached),
       };
-    }
-    if (!kvStore.isAsync) {
-      const parsed = kvStore.getSync(PROBLEM_MODELS_CACHE_KEY);
-      if (parsed && typeof parsed === "object" && parsed.difficulties) {
-        modelsMemoryCache = {
-          savedAt: typeof parsed.savedAt === "number" ? parsed.savedAt : 0,
-          difficulties: { ...parsed.difficulties },
-        };
-        return {
-          savedAt: modelsMemoryCache.savedAt,
-          difficulties: { ...modelsMemoryCache.difficulties },
-        };
-      }
-    }
-    return null;
-  }
-
-  function persistProblemModels(difficulties, savedAt) {
-    const record = { savedAt, difficulties: { ...difficulties } };
-    modelsMemoryCache = record;
-    if (!kvStore.isAsync) {
-      kvStore.setSync(PROBLEM_MODELS_CACHE_KEY, record);
-    } else {
-      persistChain = persistChain.then(() => kvStore.set(PROBLEM_MODELS_CACHE_KEY, record));
-    }
-    return record;
-  }
-
-  /**
-   * Fetch and cache Kenkoooo's `problem-models.json` as a compact `{ [problemId]: difficulty }` map.
-   */
-  async function ensureProblemModelsLoaded({ forceRefresh = false, signal } = {}) {
-    const nowMs = nowImpl();
-    const cached = readCachedProblemModels();
-    const isFresh =
-      !forceRefresh &&
-      cached != null &&
-      cached.savedAt > 0 &&
-      nowMs - cached.savedAt <= modelsCacheTtlMs;
-
-    if (isFresh) {
-      return { ok: true, difficulties: cached.difficulties, fromCache: true };
-    }
-
-    const resp = await scheduler.fetchResource(PROBLEM_MODELS_URL, { signal });
-    if (!resp?.ok || !resp.data || typeof resp.data !== "object") {
-      if (cached) {
-        return { ok: false, difficulties: cached.difficulties, fromCache: true };
-      }
-      return { ok: false, difficulties: {}, fromCache: false };
-    }
-
-    const difficulties = {};
-    for (const [problemId, model] of Object.entries(resp.data)) {
-      if (model && typeof model.difficulty === "number" && Number.isFinite(model.difficulty)) {
-        difficulties[problemId] = model.difficulty;
-      }
-    }
-
-    persistProblemModels(difficulties, nowMs);
-    return { ok: true, difficulties, fromCache: false };
-  }
-
-  function readCachedProblemTitles() {
-    if (problemTitlesMemoryCache) {
-      return problemTitlesMemoryCache;
-    }
-    if (!kvStore.isAsync) {
-      const parsed = kvStore.getSync(PROBLEMS_LIST_CACHE_KEY);
-      if (parsed && typeof parsed === "object" && typeof parsed.titles === "object") {
-        problemTitlesMemoryCache = {
-          savedAt: typeof parsed.savedAt === "number" ? parsed.savedAt : 0,
-          titles: parsed.titles,
-        };
-        return problemTitlesMemoryCache;
-      }
-    }
-    return null;
-  }
-
-  function persistProblemTitles(titles, savedAt) {
-    const record = { savedAt, titles };
-    problemTitlesMemoryCache = record;
-    if (!kvStore.isAsync) {
-      kvStore.setSync(PROBLEMS_LIST_CACHE_KEY, record);
-    } else {
-      persistChain = persistChain.then(() => kvStore.set(PROBLEMS_LIST_CACHE_KEY, record));
-    }
-    return record;
-  }
-
-  /**
-   * Fetch and cache `problems.json` mapping `problem_id` -> display title (e.g. `A - Inch`).
-   */
-  async function ensureProblemTitlesLoaded({ forceRefresh = false, signal } = {}) {
-    const nowMs = nowImpl();
-    const cached = readCachedProblemTitles();
-    const isFresh =
-      !forceRefresh &&
-      cached != null &&
-      cached.savedAt > 0 &&
-      nowMs - cached.savedAt <= modelsCacheTtlMs;
-
-    if (isFresh) {
-      return { ok: true, titles: cached.titles, fromCache: true };
-    }
-
-    const resp = await scheduler.fetchResource(PROBLEMS_LIST_URL, { signal });
-    if (!resp?.ok || !Array.isArray(resp.data)) {
-      if (cached) {
-        return { ok: false, titles: cached.titles, fromCache: true };
-      }
-      return { ok: false, titles: {}, fromCache: false };
-    }
-
-    const titles = {};
-    for (const item of resp.data) {
-      if (item && typeof item.id === "string" && item.id) {
-        const title =
-          typeof item.title === "string" && item.title.trim()
-            ? item.title.trim()
-            : typeof item.name === "string" && item.name.trim()
-              ? item.name.trim()
-              : "";
-        if (title) {
-          titles[item.id] = title;
-        }
-      }
-    }
-
-    persistProblemTitles(titles, nowMs);
-    return { ok: true, titles, fromCache: false };
+    saveResource(cacheKey, fieldName, {
+      savedAt: nowMs,
+      etag: resp.etag || null,
+      [fieldName]: transformed,
+    });
+    return { ok: true, [fieldName]: transformed, fromCache: false };
   }
 
   return {
     preload,
     subscribeUser,
-    readCachedActivity,
+    readCachedActivity: (u) => (u ? buildActivityRecord(getUserStore(u)) : null),
     ensureRangeLoaded,
-    readCachedProblemModels,
-    ensureProblemModelsLoaded,
-    readCachedProblemTitles,
-    ensureProblemTitlesLoaded,
-    readCachedSolvedProblems,
+    readCachedProblemModels: () => readCachedResource(MODELS_KEY, "difficulties"),
+    ensureProblemModelsLoaded: (opts) =>
+      ensureResourceLoaded(MODELS_KEY, MODELS_URL, "difficulties", extractDifficulties, opts),
+    readCachedProblemTitles: () => readCachedResource(PROBLEMS_KEY, "titles"),
+    ensureProblemTitlesLoaded: (opts) =>
+      ensureResourceLoaded(PROBLEMS_KEY, PROBLEMS_URL, "titles", extractTitles, opts),
+    readCachedSolvedProblems: (u) => (u ? buildSolvedProblemsRecord(getUserStore(u)) : null),
     ensureAllTimeSolvedProblemsLoaded,
-    readCachedUserSubmissions,
+    readCachedUserSubmissions: (u) => (u ? buildUserSubmissionsRecord(getUserStore(u)) : null),
     ensureRecentUserSubmissionsLoaded,
     loadOlderUserSubmissions,
   };

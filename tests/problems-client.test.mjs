@@ -525,3 +525,81 @@ test("preload hydrates compact user submissions from async chrome.storage.local"
   assert.equal(res.fromCache, true);
   assert.equal(networkCalls, 0);
 });
+
+test("problems client coalesces storage writes, compacts string tables, and handles ETag 304", async () => {
+  const backing = new Map();
+  let setCalls = 0;
+  const mockChromeStorage = {
+    get(keys, cb) {
+      const out = {};
+      for (const k of keys) if (backing.has(k)) out[k] = backing.get(k);
+      cb(out);
+    },
+    set(items, cb) {
+      setCalls += 1;
+      for (const [k, v] of Object.entries(items)) backing.set(k, v);
+      cb();
+    },
+    remove(keys, cb) {
+      for (const k of keys) backing.delete(k);
+      cb();
+    },
+  };
+
+  let nowMs = 1_700_010_000 * 1000;
+  const dataset = Array.from({ length: 1200 }, (_, i) => ({
+    id: 1 + i,
+    epoch_second: 1_700_000_000 + i * 5,
+    problem_id: `abc400_${"abcdef"[i % 6]}`,
+    contest_id: "abc400",
+    language: "C++ 23 (gcc 12.2)",
+    point: i % 2 === 0 ? 300 : 0,
+    length: 500,
+    result: i % 2 === 0 ? "AC" : "WA",
+    execution_time: 10,
+  }));
+
+  let modelsCalls = 0;
+  const client = createProblemsClient({
+    chromeStorage: mockChromeStorage,
+    nowImpl: () => nowMs,
+    pageDelayMs: 0,
+    fetchJsonImpl: async (url, { ifNoneMatch } = {}) => {
+      if (url.includes("problem-models.json")) {
+        modelsCalls += 1;
+        if (ifNoneMatch === '"m1"') {
+          return { ok: true, status: 304, notModified: true, etag: '"m1"', data: null };
+        }
+        return { ok: true, status: 200, etag: '"m1"', data: { abc400_a: 100 } };
+      }
+      const fromSec = Number(new URL(url).searchParams.get("from_second"));
+      return {
+        ok: true,
+        status: 200,
+        data: dataset.filter((s) => s.epoch_second >= fromSec).slice(0, 500),
+      };
+    },
+  });
+
+  await client.preload("bob");
+  const setsBefore = setCalls;
+  await client.ensureAllTimeSolvedProblemsLoaded("bob");
+  await new Promise((r) => setTimeout(r, 10));
+
+  // 3 pages fetched, coalesced into 1 user write + 1 LRU index write
+  assert.equal(setCalls - setsBefore, 2);
+  const rawStored = backing.get("au_user_store_v2_bob");
+  assert.equal(rawStored.langs.length, 1);
+  assert.equal(rawStored.problems.length, 6);
+  assert.equal(rawStored.submissions[0][3], 0, "implicit contest_id prefix should compact to 0");
+
+  // ETag 304 refreshes models TTL without transferring payload
+  const m1 = await client.ensureProblemModelsLoaded();
+  assert.equal(m1.difficulties.abc400_a, 100);
+  nowMs += 25 * 60 * 60 * 1000;
+  const m2 = await client.ensureProblemModelsLoaded();
+  assert.equal(modelsCalls, 2);
+  assert.equal(m2.ok, true);
+  assert.equal(m2.fromCache, true);
+  assert.equal(m2.difficulties.abc400_a, 100);
+});
