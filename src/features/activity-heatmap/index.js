@@ -6,52 +6,32 @@ import {
 } from "./aggregate.js";
 import { createActivityHeatmapView } from "./renderer.js";
 
-/**
- * Extract the canonical username casing from the profile DOM (falling back to URL handle)
- * because AtCoder Problems API lookups can be case-sensitive.
- */
 export function resolveProfileUsername(doc, urlHandle) {
   const container = doc?.getElementById?.("main-container") || doc?.body || doc;
   const targetLower = typeof urlHandle === "string" ? urlHandle.trim().toLowerCase() : "";
-
   if (container?.querySelectorAll) {
-    const links = container.querySelectorAll('a.username[href^="/users/"]');
-    for (const link of links) {
+    for (const link of container.querySelectorAll('a.username[href^="/users/"]')) {
       const text = (link.textContent || "").trim();
-      if (text && (!targetLower || text.toLowerCase() === targetLower)) {
-        return text;
-      }
+      if (text && (!targetLower || text.toLowerCase() === targetLower)) return text;
     }
   }
-
   return typeof urlHandle === "string" ? urlHandle.trim() : "";
 }
 
-/**
- * Find or create a full-width column (`.col-sm-12.au-profile-full-width`) inside
- * the main profile `.row` so profile widgets span the full container width below
- * the `.col-md-3` / `.col-md-9` columns.
- */
 export function findProfileMountTarget(doc = document) {
   const container = doc?.getElementById?.("main-container") || doc;
   if (!container?.querySelector) return null;
-
   const existing = container.querySelector(".au-profile-full-width");
   if (existing) return existing;
-
-  const profileRow =
+  const row =
     container.querySelector(".col-md-9")?.closest?.(".row") || container.querySelector(".row");
-  if (!profileRow) return container.querySelector(".col-md-9");
-
-  const fullWidthCol = doc.createElement("div");
-  fullWidthCol.className = "col-sm-12 au-profile-full-width";
-  profileRow.appendChild(fullWidthCol);
-  return fullWidthCol;
+  if (!row) return container.querySelector(".col-md-9");
+  const col = doc.createElement("div");
+  col.className = "col-sm-12 au-profile-full-width";
+  row.appendChild(col);
+  return col;
 }
 
-/**
- * Mount the Codeforces-style user activity heatmap on `/users/<handle>`.
- */
 export function mountActivityHeatmapFeature({
   urlHandle,
   problemsClient,
@@ -59,11 +39,7 @@ export function mountActivityHeatmapFeature({
   nowImpl = () => new Date(),
 } = {}) {
   const mountTarget = findProfileMountTarget(doc);
-  if (!mountTarget) return null;
-
-  // Guard against duplicate mounts
-  if (mountTarget.querySelector?.(".au-activity-section")) return null;
-
+  if (!mountTarget || mountTarget.querySelector?.(".au-activity-section")) return null;
   const username = resolveProfileUsername(doc, urlHandle);
   if (!username) return null;
 
@@ -76,34 +52,28 @@ export function mountActivityHeatmapFeature({
     nowDate: nowImpl(),
     onYearChange: (selection) => {
       currentSelection = selection;
-      loadForSelection(selection, { forceRefresh: false });
+      loadForSelection(selection);
     },
-    onRefresh: () => {
-      loadForSelection(currentSelection, { forceRefresh: true });
-    },
+    onRefresh: () => loadForSelection(currentSelection, { forceRefresh: true }),
   });
-
   mountTarget.appendChild(view.root);
 
   function paint({ loading = false, error = null } = {}) {
     const nowDate = nowImpl();
-    const dailyProblems = latestRecord?.dailyProblems || {};
-    const grid = buildHeatmapGrid(dailyProblems, currentSelection, nowDate);
-    const stats = computeActivityStats(dailyProblems, {
-      allTimeSolved: latestRecord?.allTimeSolved ?? null,
-      selection: currentSelection,
-      nowDate,
-    });
-
-    const hasData =
-      latestRecord != null &&
-      (latestRecord.savedAt > 0 ||
-        latestRecord.allTimeSolved != null ||
-        (latestRecord.coveredRanges && latestRecord.coveredRanges.length > 0));
-
+    const daily = latestRecord?.dailyProblems || {};
+    const hasData = Boolean(
+      latestRecord &&
+        (latestRecord.savedAt > 0 ||
+          latestRecord.allTimeSolved != null ||
+          latestRecord.coveredRanges?.length > 0)
+    );
     view.render({
-      grid,
-      stats,
+      grid: buildHeatmapGrid(daily, currentSelection, nowDate),
+      stats: computeActivityStats(daily, {
+        allTimeSolved: latestRecord?.allTimeSolved ?? null,
+        selection: currentSelection,
+        nowDate,
+      }),
       selection: currentSelection,
       loading,
       error,
@@ -112,21 +82,15 @@ export function mountActivityHeatmapFeature({
   }
 
   async function loadForSelection(selection, { forceRefresh = false } = {}) {
-    if (activeController) {
-      activeController.abort();
-    }
+    activeController?.abort();
     const controller = new AbortController();
     activeController = controller;
+    const { fetchStartSec, fetchEndSec } = getWindowBounds(selection, nowImpl());
 
-    const nowDate = nowImpl();
-    const { fetchStartSec, fetchEndSec } = getWindowBounds(selection, nowDate);
-
-    // Paint cached data immediately (SWR) without flickering a spinner on cache hits
     isLoading = false;
-    paint({ loading: false, error: null });
-
+    paint();
     try {
-      const result = await problemsClient.ensureRangeLoaded(username, {
+      const res = await problemsClient.ensureRangeLoaded(username, {
         startSec: fetchStartSec,
         endSec: fetchEndSec,
         includeAllTime: true,
@@ -135,33 +99,24 @@ export function mountActivityHeatmapFeature({
         onFetchStart: () => {
           if (activeController !== controller) return;
           isLoading = true;
-          paint({ loading: true, error: null });
+          paint({ loading: true });
         },
-        onProgress: (partialRecord) => {
+        onProgress: (partial) => {
           if (activeController !== controller) return;
-          latestRecord = partialRecord;
-          paint({ loading: true, error: null });
+          latestRecord = partial;
+          paint({ loading: true });
         },
       });
-
       if (activeController !== controller) return;
       isLoading = false;
-      latestRecord = result.record;
-      if (!result.fromCache || !result.ok) {
-        paint({
-          loading: false,
-          error: result.ok ? null : "Could not load full activity from AtCoder Problems API.",
-        });
+      latestRecord = res.record;
+      if (!res.fromCache || !res.ok) {
+        paint({ error: res.ok ? null : "Could not load full activity from AtCoder Problems API." });
       }
     } catch (err) {
-      if (err?.name === "AbortError" || activeController !== controller) {
-        return;
-      }
+      if (err?.name === "AbortError" || activeController !== controller) return;
       isLoading = false;
-      paint({
-        loading: false,
-        error: "Could not load activity from AtCoder Problems API.",
-      });
+      paint({ error: "Could not load activity from AtCoder Problems API." });
     }
   }
 
@@ -169,16 +124,13 @@ export function mountActivityHeatmapFeature({
     const fresh = problemsClient.readCachedActivity(username);
     if (!fresh) return;
     latestRecord = fresh;
-    if (!isLoading) {
-      paint({ loading: false, error: null });
-    }
+    if (!isLoading) paint();
   });
 
-  loadForSelection(currentSelection, { forceRefresh: false });
-
+  loadForSelection(currentSelection);
   return {
     username,
-    destroy: () => {
+    destroy() {
       activeController?.abort();
       unsubscribe?.();
       view.destroy();

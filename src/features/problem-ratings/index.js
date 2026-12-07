@@ -2,26 +2,29 @@ import { findProfileMountTarget, resolveProfileUsername } from "../activity-heat
 import { buildProblemRatingsBuckets } from "./aggregate.js";
 import { createProblemRatingsView } from "./renderer.js";
 
-/**
- * Mount the Problem Ratings bar chart on `/users/<handle>`, right below the activity heatmap.
- */
-export function mountProblemRatingsFeature({ urlHandle, problemsClient, doc = document } = {}) {
+export function mountProblemRatingsFeature({
+  urlHandle,
+  problemsClient,
+  doc = document,
+  IntersectionObserverImpl = typeof IntersectionObserver !== "undefined"
+    ? IntersectionObserver
+    : null,
+} = {}) {
   const mountTarget = findProfileMountTarget(doc);
-  if (!mountTarget) return null;
-
-  // Guard against duplicate mounts
-  if (mountTarget.querySelector?.(".au-ratings-section")) return null;
-
+  if (!mountTarget || mountTarget.querySelector?.(".au-ratings-section")) return null;
   const username = resolveProfileUsername(doc, urlHandle);
   if (!username) return null;
 
   let activeController = null;
+  let observer = null;
   let isLoading = false;
+  let triggeredLoad = false;
   let latestSolvedRecord = problemsClient.readCachedSolvedProblems(username);
   let latestModels = problemsClient.readCachedProblemModels();
 
   const view = createProblemRatingsView({
     onRefresh: () => {
+      stopObserver();
       loadData({ forceRefresh: true });
     },
   });
@@ -33,78 +36,59 @@ export function mountProblemRatingsFeature({ urlHandle, problemsClient, doc = do
     mountTarget.appendChild(view.root);
   }
 
-  function paint({ loading = false, error = null } = {}) {
-    const hasCompleteData = Boolean(latestSolvedRecord?.complete && latestModels != null);
-    const problemIds = hasCompleteData ? latestSolvedRecord.problemIds : [];
-    const difficulties = hasCompleteData ? latestModels.difficulties : {};
-    const { buckets, maxCount } = buildProblemRatingsBuckets(problemIds, difficulties);
+  function stopObserver() {
+    observer?.disconnect();
+    observer = null;
+  }
 
-    view.render({
-      buckets,
-      maxCount,
-      loading,
-      error,
-      hasData: hasCompleteData,
-    });
+  function paint({ loading = false, error = null, deferred = false } = {}) {
+    const hasData = Boolean(latestSolvedRecord?.complete && latestModels != null);
+    const { buckets, maxCount } = hasData
+      ? buildProblemRatingsBuckets(latestSolvedRecord.problemIds, latestModels.difficulties)
+      : { buckets: [], maxCount: 0 };
+    view.render({ buckets, maxCount, loading, error, hasData, deferred });
   }
 
   async function loadData({ forceRefresh = false } = {}) {
-    if (activeController) {
-      activeController.abort();
-    }
+    triggeredLoad = true;
+    activeController?.abort();
     const controller = new AbortController();
     activeController = controller;
 
     const hasCompleteCache = Boolean(latestSolvedRecord?.complete && latestModels != null);
-
-    // Paint cached data immediately only if we already have a complete snapshot;
-    // otherwise wait until all submissions and problem models finish loading.
     isLoading = !hasCompleteCache;
-    paint({ loading: isLoading, error: null });
+    paint({ loading: isLoading });
 
     const markFetching = () => {
       if (activeController !== controller || isLoading) return;
       isLoading = true;
-      paint({ loading: true, error: null });
+      paint({ loading: true });
     };
 
     try {
-      const modelsPromise = problemsClient.ensureProblemModelsLoaded({
-        forceRefresh,
-        signal: controller.signal,
-      });
-
-      const solvedPromise = problemsClient.ensureAllTimeSolvedProblemsLoaded(username, {
-        forceRefresh,
-        signal: controller.signal,
-        onFetchStart: markFetching,
-      });
-
-      const [modelsResult, solvedResult] = await Promise.all([modelsPromise, solvedPromise]);
+      const [modelsResult, solvedResult] = await Promise.all([
+        problemsClient.ensureProblemModelsLoaded({ forceRefresh, signal: controller.signal }),
+        problemsClient.ensureAllTimeSolvedProblemsLoaded(username, {
+          forceRefresh,
+          signal: controller.signal,
+          onFetchStart: markFetching,
+        }),
+      ]);
       if (activeController !== controller) return;
-
-      if (modelsResult?.difficulties) {
+      if (modelsResult?.difficulties)
         latestModels = { savedAt: Date.now(), difficulties: modelsResult.difficulties };
-      }
-      if (solvedResult?.record) {
-        latestSolvedRecord = solvedResult.record;
-      }
-
+      if (solvedResult?.record) latestSolvedRecord = solvedResult.record;
       isLoading = false;
-      const ok = Boolean(modelsResult?.ok && solvedResult?.ok);
       paint({
-        loading: false,
-        error: ok ? null : "Could not load full problem ratings from AtCoder Problems API.",
+        error:
+          modelsResult?.ok && solvedResult?.ok
+            ? null
+            : "Could not load full problem ratings from AtCoder Problems API.",
       });
     } catch (err) {
-      if (err?.name === "AbortError" || activeController !== controller) {
-        return;
-      }
+      if (err?.name === "AbortError" || activeController !== controller) return;
       isLoading = false;
-      paint({
-        loading: false,
-        error: "Could not load problem ratings from AtCoder Problems API.",
-      });
+      paint({ error: "Could not load problem ratings from AtCoder Problems API." });
     }
   }
 
@@ -112,16 +96,30 @@ export function mountProblemRatingsFeature({ urlHandle, problemsClient, doc = do
     const fresh = problemsClient.readCachedSolvedProblems(username);
     if (!fresh) return;
     latestSolvedRecord = fresh;
-    if (!isLoading) {
-      paint({ loading: false, error: null });
-    }
+    if (!isLoading)
+      paint({ deferred: !triggeredLoad && !(latestSolvedRecord?.complete && latestModels) });
   });
 
-  loadData({ forceRefresh: false });
+  const hasCompleteCache = Boolean(latestSolvedRecord?.complete && latestModels != null);
+  if (IntersectionObserverImpl) {
+    paint({ deferred: !hasCompleteCache });
+    observer = new IntersectionObserverImpl(
+      (entries) => {
+        if (!entries.some((e) => e.isIntersecting)) return;
+        stopObserver();
+        loadData();
+      },
+      { rootMargin: "300px 0px" }
+    );
+    observer.observe(view.root);
+  } else {
+    loadData();
+  }
 
   return {
     username,
-    destroy: () => {
+    destroy() {
+      stopObserver();
       activeController?.abort();
       unsubscribe?.();
       view.destroy();

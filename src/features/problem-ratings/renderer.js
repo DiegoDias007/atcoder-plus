@@ -1,278 +1,210 @@
+import { el, positionRelativeTooltip, svgEl } from "../../shared/dom.js";
 import { computeYAxisTicks } from "./aggregate.js";
 
-const SVG_NS = "http://www.w3.org/2000/svg";
-
 const CHART_HEIGHT = 300;
-const MARGIN_TOP = 16;
-const MARGIN_RIGHT = 16;
-const MARGIN_BOTTOM = 32;
-const MARGIN_LEFT = 42;
+const MARGIN = { top: 16, right: 16, bottom: 32, left: 42 };
 const MIN_CHART_WIDTH = 1040;
 const MIN_SLOT_WIDTH = 34;
-const BAR_WIDTH_RATIO = 0.68;
 
-function createSvgElement(tag, attrs = {}) {
-  const el = document.createElementNS(SVG_NS, tag);
-  for (const [key, value] of Object.entries(attrs)) {
-    el.setAttribute(key, String(value));
-  }
-  return el;
-}
+const formatTip = (b) =>
+  `${b.rangeLabel ?? b.rating}: ${b.count} ${b.count === 1 ? "problem" : "problems"} solved`;
 
-function formatTooltipText(bucket) {
-  const noun = bucket.count === 1 ? "problem" : "problems";
-  const label = bucket.rangeLabel ?? String(bucket.rating);
-  return `${label}: ${bucket.count} ${noun} solved`;
-}
-
-/**
- * Create the Problem Ratings bar chart section mounted below the activity heatmap.
- */
 export function createProblemRatingsView({ onRefresh } = {}) {
-  const section = document.createElement("section");
-  section.className = "au-ratings-section";
+  const statusText = el("span", { className: "au-ratings-status text-muted" });
+  const refreshBtn = el(
+    "button",
+    {
+      type: "button",
+      className: "btn btn-default btn-sm au-ratings-refresh",
+      title: "Refresh problem ratings",
+      "aria-label": "Refresh problem ratings",
+      on: { click: () => onRefresh?.() },
+    },
+    el("span", { className: "glyphicon glyphicon-refresh", "aria-hidden": "true" })
+  );
+  const svgScroll = el("div", { className: "au-ratings-svg-scroll" });
+  const tooltip = el("div", { className: "au-ratings-tooltip", hidden: true });
+  const chartWrap = el("div", { className: "au-ratings-chart-wrap" }, [svgScroll, tooltip]);
+  const errorBanner = el("div", { className: "au-ratings-error text-danger", hidden: true });
 
-  const headingRow = document.createElement("div");
-  headingRow.className = "au-ratings-heading-row";
+  const section = el("section", { className: "au-ratings-section" }, [
+    el("div", { className: "au-ratings-heading-row" }, [
+      el("h3", { className: "au-ratings-heading", text: "Problem Ratings" }),
+      el("div", { className: "au-ratings-controls" }, [statusText, refreshBtn]),
+    ]),
+    el(
+      "div",
+      { className: "panel panel-default au-ratings-panel" },
+      el("div", { className: "panel-body au-ratings-panel-body" }, [
+        el("div", { className: "au-ratings-legend" }, [
+          el("span", { className: "au-ratings-legend-swatch" }),
+          el("span", { className: "au-ratings-legend-label", text: "Problems Solved" }),
+        ]),
+        chartWrap,
+        errorBanner,
+      ])
+    ),
+  ]);
 
-  const heading = document.createElement("h3");
-  heading.className = "au-ratings-heading";
-  heading.textContent = "Problem Ratings";
-  headingRow.appendChild(heading);
-
-  const controls = document.createElement("div");
-  controls.className = "au-ratings-controls";
-
-  const statusText = document.createElement("span");
-  statusText.className = "au-ratings-status text-muted";
-  controls.appendChild(statusText);
-
-  const refreshBtn = document.createElement("button");
-  refreshBtn.type = "button";
-  refreshBtn.className = "btn btn-default btn-sm au-ratings-refresh";
-  refreshBtn.title = "Refresh problem ratings";
-  refreshBtn.setAttribute("aria-label", "Refresh problem ratings");
-
-  const refreshIcon = document.createElement("span");
-  refreshIcon.className = "glyphicon glyphicon-refresh";
-  refreshIcon.setAttribute("aria-hidden", "true");
-  refreshBtn.appendChild(refreshIcon);
-
-  refreshBtn.addEventListener("click", () => {
-    onRefresh?.();
-  });
-  controls.appendChild(refreshBtn);
-
-  headingRow.appendChild(controls);
-  section.appendChild(headingRow);
-
-  const panel = document.createElement("div");
-  panel.className = "panel panel-default au-ratings-panel";
-
-  const panelBody = document.createElement("div");
-  panelBody.className = "panel-body au-ratings-panel-body";
-
-  const legend = document.createElement("div");
-  legend.className = "au-ratings-legend";
-
-  const legendSwatch = document.createElement("span");
-  legendSwatch.className = "au-ratings-legend-swatch";
-  legend.appendChild(legendSwatch);
-
-  const legendLabel = document.createElement("span");
-  legendLabel.className = "au-ratings-legend-label";
-  legendLabel.textContent = "Problems Solved";
-  legend.appendChild(legendLabel);
-
-  panelBody.appendChild(legend);
-
-  const chartWrap = document.createElement("div");
-  chartWrap.className = "au-ratings-chart-wrap";
-
-  const svgScroll = document.createElement("div");
-  svgScroll.className = "au-ratings-svg-scroll";
-  chartWrap.appendChild(svgScroll);
-
-  const tooltip = document.createElement("div");
-  tooltip.className = "au-ratings-tooltip";
-  tooltip.hidden = true;
-  chartWrap.appendChild(tooltip);
-
-  panelBody.appendChild(chartWrap);
-
-  const errorBanner = document.createElement("div");
-  errorBanner.className = "au-ratings-error text-danger";
-  errorBanner.hidden = true;
-  panelBody.appendChild(errorBanner);
-
-  panel.appendChild(panelBody);
-  section.appendChild(panel);
-
-  function showTooltip(barEl, text) {
+  const hideTooltip = () => {
+    tooltip.hidden = true;
+  };
+  const showTooltip = (bar) => {
+    const text = bar?.getAttribute?.("data-tooltip");
+    if (!text) return hideTooltip();
     tooltip.textContent = text;
     tooltip.hidden = false;
+    positionRelativeTooltip(tooltip, chartWrap, bar, { pad: 4, gap: 8 });
+  };
 
-    const wrapRect = chartWrap.getBoundingClientRect();
-    const barRect = barEl.getBoundingClientRect();
-    const tipRect = tooltip.getBoundingClientRect();
-
-    let left = barRect.left - wrapRect.left + barRect.width / 2 - tipRect.width / 2;
-    left = Math.max(4, Math.min(left, wrapRect.width - tipRect.width - 4));
-    let top = barRect.top - wrapRect.top - tipRect.height - 8;
-    if (top < 4) {
-      top = barRect.bottom - wrapRect.top + 8;
+  svgScroll.addEventListener("mouseover", (e) => {
+    const bar = e.target?.closest?.("rect.au-ratings-bar");
+    if (bar) showTooltip(bar);
+  });
+  svgScroll.addEventListener("mouseout", (e) => {
+    if (
+      e.target?.closest?.("rect.au-ratings-bar") &&
+      !e.relatedTarget?.closest?.("rect.au-ratings-bar")
+    ) {
+      hideTooltip();
     }
+  });
+  svgScroll.addEventListener("focusin", (e) => {
+    const bar = e.target?.closest?.("rect.au-ratings-bar");
+    if (bar) showTooltip(bar);
+  });
+  svgScroll.addEventListener("focusout", hideTooltip);
 
-    tooltip.style.left = `${Math.round(left)}px`;
-    tooltip.style.top = `${Math.round(top)}px`;
-  }
+  let lastKey = null;
 
-  function hideTooltip() {
-    tooltip.hidden = true;
-  }
+  function render({
+    buckets,
+    maxCount,
+    loading = false,
+    error = null,
+    hasData = false,
+    deferred = false,
+  }) {
+    refreshBtn.disabled = loading;
+    refreshBtn.classList.toggle("is-loading", loading);
+    statusText.textContent = loading ? "Updating..." : "";
+    errorBanner.textContent = error || "";
+    errorBanner.hidden = !error;
 
-  function renderChart(buckets, maxCount, { loading, hasData }) {
+    const key =
+      buckets.length === 0
+        ? `empty:${loading && !hasData ? 1 : 0}:${deferred ? 1 : 0}`
+        : buckets.map((b) => `${b.rating}:${b.count}`).join("|");
+    if (key === lastKey) return;
+    lastKey = key;
+
     hideTooltip();
-    svgScroll.textContent = "";
-
     if (buckets.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "au-ratings-empty text-muted";
-      empty.textContent =
-        loading && !hasData ? "Loading solved problem ratings..." : "No rated problems solved yet.";
-      svgScroll.appendChild(empty);
+      const msg =
+        loading && !hasData
+          ? "Loading solved problem ratings..."
+          : deferred
+            ? "Scroll to load solved problem ratings..."
+            : "No rated problems solved yet.";
+      svgScroll.replaceChildren(el("div", { className: "au-ratings-empty text-muted", text: msg }));
       return;
     }
 
-    const plotHeight = CHART_HEIGHT - MARGIN_TOP - MARGIN_BOTTOM;
-    const minPlotWidth = Math.max(
-      MIN_CHART_WIDTH - MARGIN_LEFT - MARGIN_RIGHT,
+    const plotHeight = CHART_HEIGHT - MARGIN.top - MARGIN.bottom;
+    const plotWidth = Math.max(
+      MIN_CHART_WIDTH - MARGIN.left - MARGIN.right,
       buckets.length * MIN_SLOT_WIDTH
     );
-    const totalWidth = MARGIN_LEFT + minPlotWidth + MARGIN_RIGHT;
-    const slotWidth = minPlotWidth / buckets.length;
-    const barWidth = Math.max(12, Math.min(40, slotWidth * BAR_WIDTH_RATIO));
-
+    const totalWidth = MARGIN.left + plotWidth + MARGIN.right;
+    const slotWidth = plotWidth / buckets.length;
+    const barWidth = Math.max(12, Math.min(40, slotWidth * 0.68));
     const { ticks, top } = computeYAxisTicks(maxCount);
 
-    const svg = createSvgElement("svg", {
+    const svg = svgEl("svg", {
       class: "au-ratings-svg",
       viewBox: `0 0 ${totalWidth} ${CHART_HEIGHT}`,
       role: "img",
       "aria-label": "Problem ratings bar chart",
     });
 
-    // Horizontal gridlines and Y-axis tick labels
     for (const tick of ticks) {
-      const y = MARGIN_TOP + plotHeight - (tick / top) * plotHeight;
+      const y = MARGIN.top + plotHeight - (tick / top) * plotHeight;
       svg.appendChild(
-        createSvgElement("line", {
+        svgEl("line", {
           class: tick === 0 ? "au-ratings-axis-line" : "au-ratings-grid-line",
-          x1: MARGIN_LEFT,
+          x1: MARGIN.left,
           y1: y,
-          x2: MARGIN_LEFT + minPlotWidth,
+          x2: MARGIN.left + plotWidth,
           y2: y,
         })
       );
-
-      const label = createSvgElement("text", {
-        class: "au-ratings-axis-label",
-        x: MARGIN_LEFT - 8,
-        y: y + 4,
-        "text-anchor": "end",
-      });
-      label.textContent = String(tick);
-      svg.appendChild(label);
+      svg.appendChild(
+        svgEl(
+          "text",
+          { class: "au-ratings-axis-label", x: MARGIN.left - 8, y: y + 4, "text-anchor": "end" },
+          tick
+        )
+      );
     }
 
-    // Left Y-axis line
     svg.appendChild(
-      createSvgElement("line", {
+      svgEl("line", {
         class: "au-ratings-axis-line",
-        x1: MARGIN_LEFT,
-        y1: MARGIN_TOP,
-        x2: MARGIN_LEFT,
-        y2: MARGIN_TOP + plotHeight,
+        x1: MARGIN.left,
+        y1: MARGIN.top,
+        x2: MARGIN.left,
+        y2: MARGIN.top + plotHeight,
       })
     );
 
-    // Vertical gridlines, bars, and X-axis labels
-    buckets.forEach((bucket, idx) => {
-      const centerX = MARGIN_LEFT + slotWidth * (idx + 0.5);
-
+    buckets.forEach((b, idx) => {
+      const cx = MARGIN.left + slotWidth * (idx + 0.5);
       svg.appendChild(
-        createSvgElement("line", {
+        svgEl("line", {
           class: "au-ratings-grid-line-v",
-          x1: centerX,
-          y1: MARGIN_TOP,
-          x2: centerX,
-          y2: MARGIN_TOP + plotHeight,
+          x1: cx,
+          y1: MARGIN.top,
+          x2: cx,
+          y2: MARGIN.top + plotHeight,
         })
       );
-
-      if (bucket.count > 0) {
-        const barHeight = Math.max(2, (bucket.count / top) * plotHeight);
-        const barX = centerX - barWidth / 2;
-        const barY = MARGIN_TOP + plotHeight - barHeight;
-        const tipText = formatTooltipText(bucket);
-
-        const rect = createSvgElement("rect", {
-          class: "au-ratings-bar",
-          x: barX,
-          y: barY,
-          width: barWidth,
-          height: barHeight,
-          fill: bucket.fill,
-          stroke: bucket.stroke,
-          "data-rating": bucket.rating,
-          "data-count": bucket.count,
-          tabindex: "0",
-          role: "img",
-          "aria-label": tipText,
-        });
-
-        rect.addEventListener("mouseenter", () => showTooltip(rect, tipText));
-        rect.addEventListener("mouseleave", hideTooltip);
-        rect.addEventListener("focus", () => showTooltip(rect, tipText));
-        rect.addEventListener("blur", hideTooltip);
-
-        svg.appendChild(rect);
+      if (b.count > 0) {
+        const h = Math.max(2, (b.count / top) * plotHeight);
+        const tip = formatTip(b);
+        svg.appendChild(
+          svgEl("rect", {
+            class: "au-ratings-bar",
+            x: cx - barWidth / 2,
+            y: MARGIN.top + plotHeight - h,
+            width: barWidth,
+            height: h,
+            fill: b.fill,
+            stroke: b.stroke,
+            "data-rating": b.rating,
+            "data-count": b.count,
+            "data-tooltip": tip,
+            tabindex: 0,
+            role: "img",
+            "aria-label": tip,
+          })
+        );
       }
-
-      const xLabel = createSvgElement("text", {
-        class: "au-ratings-axis-label",
-        x: centerX,
-        y: MARGIN_TOP + plotHeight + 18,
-        "text-anchor": "middle",
-      });
-      xLabel.textContent = bucket.label ?? String(bucket.rating);
-      svg.appendChild(xLabel);
+      svg.appendChild(
+        svgEl(
+          "text",
+          {
+            class: "au-ratings-axis-label",
+            x: cx,
+            y: MARGIN.top + plotHeight + 18,
+            "text-anchor": "middle",
+          },
+          b.label ?? b.rating
+        )
+      );
     });
 
-    svgScroll.appendChild(svg);
+    svgScroll.replaceChildren(svg);
   }
 
-  function render({ buckets, maxCount, loading = false, error = null, hasData = false }) {
-    refreshBtn.disabled = loading;
-    refreshBtn.classList.toggle("is-loading", loading);
-    statusText.textContent = loading ? "Updating..." : "";
-
-    if (error) {
-      errorBanner.textContent = error;
-      errorBanner.hidden = false;
-    } else {
-      errorBanner.textContent = "";
-      errorBanner.hidden = true;
-    }
-
-    renderChart(buckets, maxCount, { loading, hasData });
-  }
-
-  return {
-    root: section,
-    render,
-    destroy: () => {
-      section.remove();
-    },
-  };
+  return { root: section, render, destroy: () => section.remove() };
 }

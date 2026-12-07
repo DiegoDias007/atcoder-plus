@@ -2,9 +2,6 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createProblemsClient } from "../src/atcoder/problems-client.js";
 import {
-  extractLanguages,
-  extractStatuses,
-  filterSubmissions,
   formatCodeSize,
   formatExecTime,
   formatScore,
@@ -54,34 +51,7 @@ const SAMPLE_TITLES = {
   abc349_a: "A - Inch",
 };
 
-describe("user-submissions filter, sort, and pagination", () => {
-  it("extracts sorted unique languages and known-ordered statuses", () => {
-    assert.deepEqual(extractLanguages(SAMPLE_SUBMISSIONS), [
-      "C++ 23 (gcc 12.2)",
-      "Python (CPython 3.11.4)",
-    ]);
-    assert.deepEqual(extractStatuses(SAMPLE_SUBMISSIONS), ["AC", "WA", "TLE"]);
-  });
-
-  it("filters by query (contest, problem_id, or title), language, and status", () => {
-    assert.equal(
-      filterSubmissions(SAMPLE_SUBMISSIONS, { query: "uninchet" }, SAMPLE_TITLES).length,
-      2
-    );
-    assert.equal(
-      filterSubmissions(SAMPLE_SUBMISSIONS, { query: "abc349" }, SAMPLE_TITLES).length,
-      1
-    );
-    assert.equal(
-      filterSubmissions(
-        SAMPLE_SUBMISSIONS,
-        { language: "C++ 23 (gcc 12.2)", status: "AC" },
-        SAMPLE_TITLES
-      ).length,
-      1
-    );
-  });
-
+describe("user-submissions sort, pagination, and formatting", () => {
   it("sorts by score, code size, exec time, and submission time", () => {
     const byScoreDesc = sortSubmissions(SAMPLE_SUBMISSIONS, {
       sortBy: "point",

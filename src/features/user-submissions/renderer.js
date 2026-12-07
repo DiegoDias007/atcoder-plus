@@ -1,3 +1,4 @@
+import { el } from "../../shared/dom.js";
 import {
   formatCodeSize,
   formatExecTime,
@@ -6,69 +7,77 @@ import {
   resolveProblemTitle,
 } from "./filter.js";
 
-function verdictLabelClass(result) {
-  if (result === "AC") return "label label-success";
-  if (result === "WJ" || result === "WR") return "label label-default";
-  return "label label-warning";
-}
+const COLUMNS = [
+  { key: "epoch_second", label: "Submission Time", sortable: true },
+  { key: "task", label: "Task" },
+  { key: "language", label: "Language" },
+  { key: "point", label: "Score", sortable: true },
+  { key: "length", label: "Code Size", sortable: true },
+  { key: "result", label: "Status" },
+  { key: "execution_time", label: "Exec Time", sortable: true },
+  { key: "detail", label: "" },
+];
+
+const verdictClass = (r) =>
+  r === "AC"
+    ? "label label-success"
+    : r === "WJ" || r === "WR"
+      ? "label label-default"
+      : "label label-warning";
 
 function createPager(doc, onPageChange, onLoadOlder) {
-  const wrap = doc.createElement("div");
-  wrap.className = "au-submissions-pager";
-
-  const prevBtn = doc.createElement("button");
-  prevBtn.type = "button";
-  prevBtn.className = "btn btn-default btn-sm";
-  prevBtn.textContent = "< Prev";
-
-  const pageInfo = doc.createElement("span");
-  pageInfo.className = "au-submissions-page-info";
-
-  const nextBtn = doc.createElement("button");
-  nextBtn.type = "button";
-  nextBtn.className = "btn btn-default btn-sm";
-  nextBtn.textContent = "Next >";
-
   let currentPage = 1;
-  let canAdvanceLoaded = false;
+  let canAdvance = false;
   let canLoadOlder = false;
-  prevBtn.addEventListener("click", () => {
-    if (!prevBtn.disabled) onPageChange(currentPage - 1);
-  });
-  nextBtn.addEventListener("click", () => {
-    if (nextBtn.disabled) return;
-    if (canAdvanceLoaded) {
-      onPageChange(currentPage + 1);
-    } else if (canLoadOlder) {
-      onLoadOlder?.();
-    }
-  });
-
-  wrap.appendChild(prevBtn);
-  wrap.appendChild(pageInfo);
-  wrap.appendChild(nextBtn);
+  const prevBtn = el(
+    "button",
+    {
+      type: "button",
+      className: "btn btn-default btn-sm",
+      text: "< Prev",
+      on: { click: () => !prevBtn.disabled && onPageChange(currentPage - 1) },
+    },
+    null,
+    doc
+  );
+  const pageInfo = el("span", { className: "au-submissions-page-info" }, null, doc);
+  const nextBtn = el(
+    "button",
+    {
+      type: "button",
+      className: "btn btn-default btn-sm",
+      text: "Next >",
+      on: {
+        click: () => {
+          if (nextBtn.disabled) return;
+          if (canAdvance) onPageChange(currentPage + 1);
+          else if (canLoadOlder) onLoadOlder?.();
+        },
+      },
+    },
+    null,
+    doc
+  );
+  const root = el("div", { className: "au-submissions-pager" }, [prevBtn, pageInfo, nextBtn], doc);
 
   return {
-    root: wrap,
+    root,
     update(
       { page, totalPages, hasPrev, hasNext, totalItems },
       { hasMoreOlder = false, loading = false } = {}
     ) {
       currentPage = page;
-      canAdvanceLoaded = hasNext;
+      canAdvance = hasNext;
       canLoadOlder = hasMoreOlder;
       prevBtn.disabled = !hasPrev;
       nextBtn.disabled = loading || (!hasNext && !hasMoreOlder);
       pageInfo.textContent =
         totalItems > 0 ? `Page ${page} / ${totalPages}${hasMoreOlder ? "+" : ""}` : "";
-      wrap.style.display = totalItems > 0 ? "" : "none";
+      root.style.display = totalItems > 0 ? "" : "none";
     },
   };
 }
 
-/**
- * Create the AtCoder-native Submissions panel view.
- */
 export function createUserSubmissionsView({
   doc = document,
   onSortChange,
@@ -76,114 +85,110 @@ export function createUserSubmissionsView({
   onLoadOlder,
   onRefresh,
 } = {}) {
-  const root = doc.createElement("div");
-  root.className = "au-submissions-view";
-
-  // Header row
-  const header = doc.createElement("div");
-  header.className = "au-submissions-header";
-
-  const title = doc.createElement("h2");
-  title.className = "au-submissions-title";
-  title.textContent = "Submissions";
-
-  const headerRight = doc.createElement("div");
-  headerRight.className = "au-submissions-header-right";
-
-  const metaEl = doc.createElement("span");
-  metaEl.className = "au-submissions-meta";
-
-  const loadOlderBtn = doc.createElement("button");
-  loadOlderBtn.type = "button";
-  loadOlderBtn.className = "btn btn-default btn-sm";
-  loadOlderBtn.textContent = "Load older";
-  loadOlderBtn.style.display = "none";
-  loadOlderBtn.addEventListener("click", () => onLoadOlder?.());
-
-  const refreshBtn = doc.createElement("button");
-  refreshBtn.type = "button";
-  refreshBtn.className = "btn btn-default btn-sm";
-  refreshBtn.textContent = "Refresh";
-  refreshBtn.addEventListener("click", () => onRefresh?.());
-
-  headerRight.appendChild(metaEl);
-  headerRight.appendChild(loadOlderBtn);
-  headerRight.appendChild(refreshBtn);
-  header.appendChild(title);
-  header.appendChild(headerRight);
-  root.appendChild(header);
-
-  // Error banner
-  const errorEl = doc.createElement("div");
-  errorEl.className = "alert alert-warning au-submissions-error";
-  errorEl.style.display = "none";
-  root.appendChild(errorEl);
-
-  // Top pager
-  const topPager = createPager(
-    doc,
-    (p) => onPageChange?.(p),
-    () => onLoadOlder?.({ advancePage: true })
+  const metaEl = el("span", { className: "au-submissions-meta" }, null, doc);
+  const loadOlderBtn = el(
+    "button",
+    {
+      type: "button",
+      className: "btn btn-default btn-sm",
+      text: "Load older",
+      style: { display: "none" },
+      on: { click: () => onLoadOlder?.() },
+    },
+    null,
+    doc
   );
-  root.appendChild(topPager.root);
+  const refreshBtn = el(
+    "button",
+    {
+      type: "button",
+      className: "btn btn-default btn-sm",
+      text: "Refresh",
+      on: { click: () => onRefresh?.() },
+    },
+    null,
+    doc
+  );
+  const errorEl = el(
+    "div",
+    { className: "alert alert-warning au-submissions-error", style: { display: "none" } },
+    null,
+    doc
+  );
 
-  // Main native panel
-  const panel = doc.createElement("div");
-  panel.className = "panel panel-default";
-
-  // Table
-  const tableWrap = doc.createElement("div");
-  tableWrap.className = "au-submissions-table-wrap";
-
-  const table = doc.createElement("table");
-  table.className = "table table-bordered table-striped small au-submissions-table";
-
-  const thead = doc.createElement("thead");
-  const headerRow = doc.createElement("tr");
-
-  const columns = [
-    { key: "epoch_second", label: "Submission Time", sortable: true },
-    { key: "task", label: "Task", sortable: false },
-    { key: "language", label: "Language", sortable: false },
-    { key: "point", label: "Score", sortable: true },
-    { key: "length", label: "Code Size", sortable: true },
-    { key: "result", label: "Status", sortable: false },
-    { key: "execution_time", label: "Exec Time", sortable: true },
-    { key: "detail", label: "", sortable: false },
-  ];
+  const makePager = () =>
+    createPager(
+      doc,
+      (p) => onPageChange?.(p),
+      () => onLoadOlder?.({ advancePage: true })
+    );
+  const topPager = makePager();
+  const bottomPager = makePager();
 
   const sortButtons = new Map();
-  for (const col of columns) {
-    const th = doc.createElement("th");
-    if (col.sortable) {
-      const btn = doc.createElement("button");
-      btn.type = "button";
-      btn.className = "au-submissions-sort-link";
-      btn.textContent = col.label;
-      btn.addEventListener("click", () => onSortChange?.(col.key));
+  const headerRow = el(
+    "tr",
+    null,
+    COLUMNS.map((col) => {
+      if (!col.sortable) return el("th", { text: col.label }, null, doc);
+      const btn = el(
+        "button",
+        {
+          type: "button",
+          className: "au-submissions-sort-link",
+          text: col.label,
+          on: { click: () => onSortChange?.(col.key) },
+        },
+        null,
+        doc
+      );
       sortButtons.set(col.key, { btn, label: col.label });
-      th.appendChild(btn);
-    } else {
-      th.textContent = col.label;
-    }
-    headerRow.appendChild(th);
-  }
-  thead.appendChild(headerRow);
-  table.appendChild(thead);
-
-  const tbody = doc.createElement("tbody");
-  table.appendChild(tbody);
-  tableWrap.appendChild(table);
-  panel.appendChild(tableWrap);
-  root.appendChild(panel);
-
-  // Bottom pager
-  const bottomPager = createPager(
-    doc,
-    (p) => onPageChange?.(p),
-    () => onLoadOlder?.({ advancePage: true })
+      return el("th", null, btn, doc);
+    }),
+    doc
   );
-  root.appendChild(bottomPager.root);
+  const tbody = el("tbody", null, null, doc);
+
+  const root = el(
+    "div",
+    { className: "au-submissions-view" },
+    [
+      el(
+        "div",
+        { className: "au-submissions-header" },
+        [
+          el("h2", { className: "au-submissions-title", text: "Submissions" }, null, doc),
+          el(
+            "div",
+            { className: "au-submissions-header-right" },
+            [metaEl, loadOlderBtn, refreshBtn],
+            doc
+          ),
+        ],
+        doc
+      ),
+      errorEl,
+      topPager.root,
+      el(
+        "div",
+        { className: "panel panel-default" },
+        el(
+          "div",
+          { className: "au-submissions-table-wrap" },
+          el(
+            "table",
+            { className: "table table-bordered table-striped small au-submissions-table" },
+            [el("thead", null, headerRow, doc), tbody],
+            doc
+          ),
+          doc
+        ),
+        doc
+      ),
+      bottomPager.root,
+    ],
+    doc
+  );
 
   function render({
     pageResult,
@@ -194,129 +199,133 @@ export function createUserSubmissionsView({
     loading = false,
     error = null,
   }) {
-    // Update refresh & load older buttons + meta
     refreshBtn.disabled = loading;
     refreshBtn.textContent = loading ? "Loading..." : "Refresh";
     loadOlderBtn.style.display = hasMoreOlder ? "" : "none";
     loadOlderBtn.disabled = loading;
+    metaEl.textContent =
+      loading && totalAllCount === 0
+        ? "Loading submissions..."
+        : loading
+          ? `Loaded ${totalAllCount.toLocaleString()} submissions (syncing...)`
+          : `${totalAllCount.toLocaleString()}${hasMoreOlder ? "+" : ""} submissions loaded`;
 
-    if (loading && totalAllCount === 0) {
-      metaEl.textContent = "Loading submissions...";
-    } else if (loading) {
-      metaEl.textContent = `Loaded ${totalAllCount.toLocaleString()} submissions (syncing...)`;
-    } else {
-      metaEl.textContent = `${totalAllCount.toLocaleString()}${hasMoreOlder ? "+" : ""} submissions loaded`;
-    }
+    errorEl.style.display = error ? "" : "none";
+    if (error) errorEl.textContent = error;
 
-    // Error banner
-    if (error) {
-      errorEl.textContent = error;
-      errorEl.style.display = "";
-    } else {
-      errorEl.style.display = "none";
-    }
-
-    // Sync sort indicators
     for (const [key, { btn, label }] of sortButtons.entries()) {
-      if (sort.sortBy === key) {
-        btn.textContent = `${label} ${sort.sortDir === "asc" ? "▲" : "▼"}`;
-      } else {
-        btn.textContent = label;
-      }
+      btn.textContent =
+        sort.sortBy === key ? `${label} ${sort.sortDir === "asc" ? "▲" : "▼"}` : label;
     }
 
-    // Update pagers
     topPager.update(pageResult, { hasMoreOlder, loading });
     bottomPager.update(pageResult, { hasMoreOlder, loading });
 
-    // Render rows
     tbody.textContent = "";
     if (pageResult.items.length === 0) {
-      const tr = doc.createElement("tr");
-      const td = doc.createElement("td");
-      td.colSpan = columns.length;
-      td.className = "au-submissions-empty";
-      td.textContent = loading
-        ? "Loading submissions from AtCoder Problems..."
-        : "No submissions found.";
-      tr.appendChild(td);
-      tbody.appendChild(tr);
+      tbody.appendChild(
+        el(
+          "tr",
+          null,
+          el(
+            "td",
+            {
+              colSpan: COLUMNS.length,
+              className: "au-submissions-empty",
+              text: loading
+                ? "Loading submissions from AtCoder Problems..."
+                : "No submissions found.",
+            },
+            null,
+            doc
+          ),
+          doc
+        )
+      );
       return;
     }
 
     const fragment = doc.createDocumentFragment();
     for (const sub of pageResult.items) {
-      const tr = doc.createElement("tr");
+      const titleText = resolveProblemTitle(sub.problem_id, problemTitles);
+      const taskChild =
+        sub.contest_id && sub.problem_id
+          ? el(
+              "a",
+              {
+                href: `/contests/${encodeURIComponent(sub.contest_id)}/tasks/${encodeURIComponent(sub.problem_id)}`,
+                text: titleText,
+              },
+              null,
+              doc
+            )
+          : titleText;
+      const detailChild =
+        sub.contest_id && sub.id != null
+          ? el(
+              "a",
+              {
+                href: `/contests/${encodeURIComponent(sub.contest_id)}/submissions/${encodeURIComponent(String(sub.id))}`,
+                text: "Detail",
+              },
+              null,
+              doc
+            )
+          : null;
 
-      // Submission Time
-      const timeTd = doc.createElement("td");
-      timeTd.className = "au-submissions-cell-time";
-      timeTd.textContent = formatSubmissionTime(sub.epoch_second);
-      tr.appendChild(timeTd);
-
-      // Task
-      const taskTd = doc.createElement("td");
-      if (sub.contest_id && sub.problem_id) {
-        const taskLink = doc.createElement("a");
-        taskLink.href = `/contests/${encodeURIComponent(sub.contest_id)}/tasks/${encodeURIComponent(sub.problem_id)}`;
-        taskLink.textContent = resolveProblemTitle(sub.problem_id, problemTitles);
-        taskTd.appendChild(taskLink);
-      } else {
-        taskTd.textContent = resolveProblemTitle(sub.problem_id, problemTitles);
-      }
-      tr.appendChild(taskTd);
-
-      // Language
-      const langTd = doc.createElement("td");
-      langTd.textContent = sub.language || "-";
-      tr.appendChild(langTd);
-
-      // Score
-      const scoreTd = doc.createElement("td");
-      scoreTd.className = "au-submissions-cell-num";
-      scoreTd.textContent = formatScore(sub.point);
-      tr.appendChild(scoreTd);
-
-      // Code Size
-      const sizeTd = doc.createElement("td");
-      sizeTd.className = "au-submissions-cell-num";
-      sizeTd.textContent = formatCodeSize(sub.length);
-      tr.appendChild(sizeTd);
-
-      // Status
-      const statusTd = doc.createElement("td");
-      statusTd.className = "au-submissions-cell-center";
-      const badge = doc.createElement("span");
-      badge.className = verdictLabelClass(sub.result);
-      badge.textContent = sub.result || "-";
-      statusTd.appendChild(badge);
-      tr.appendChild(statusTd);
-
-      // Exec Time
-      const execTd = doc.createElement("td");
-      execTd.className = "au-submissions-cell-num";
-      execTd.textContent = formatExecTime(sub.execution_time);
-      tr.appendChild(execTd);
-
-      // Detail
-      const detailTd = doc.createElement("td");
-      detailTd.className = "au-submissions-cell-center";
-      if (sub.contest_id && sub.id != null) {
-        const detailLink = doc.createElement("a");
-        detailLink.href = `/contests/${encodeURIComponent(sub.contest_id)}/submissions/${encodeURIComponent(String(sub.id))}`;
-        detailLink.textContent = "Detail";
-        detailTd.appendChild(detailLink);
-      }
-      tr.appendChild(detailTd);
-
-      fragment.appendChild(tr);
+      fragment.appendChild(
+        el(
+          "tr",
+          null,
+          [
+            el(
+              "td",
+              {
+                className: "au-submissions-cell-time",
+                text: formatSubmissionTime(sub.epoch_second),
+              },
+              null,
+              doc
+            ),
+            el("td", null, taskChild, doc),
+            el("td", { text: sub.language || "-" }, null, doc),
+            el(
+              "td",
+              { className: "au-submissions-cell-num", text: formatScore(sub.point) },
+              null,
+              doc
+            ),
+            el(
+              "td",
+              { className: "au-submissions-cell-num", text: formatCodeSize(sub.length) },
+              null,
+              doc
+            ),
+            el(
+              "td",
+              { className: "au-submissions-cell-center" },
+              el(
+                "span",
+                { className: verdictClass(sub.result), text: sub.result || "-" },
+                null,
+                doc
+              ),
+              doc
+            ),
+            el(
+              "td",
+              { className: "au-submissions-cell-num", text: formatExecTime(sub.execution_time) },
+              null,
+              doc
+            ),
+            el("td", { className: "au-submissions-cell-center" }, detailChild, doc),
+          ],
+          doc
+        )
+      );
     }
-
     tbody.appendChild(fragment);
   }
 
-  return {
-    root,
-    render,
-  };
+  return { root, render };
 }

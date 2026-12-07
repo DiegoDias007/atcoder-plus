@@ -126,47 +126,37 @@ function boot() {
   const profileRoute = matchUserProfileRoute(window.location.pathname);
   if (profileRoute) {
     onDomReady(async () => {
-      const problemsClient = createProblemsClient();
-      const canonicalUsername = resolveProfileUsername(document, profileRoute.urlHandle);
-      await problemsClient.preload(canonicalUsername);
-
       if (profileRoute.isHistoryPage) {
-        mountUserSubmissionsFeature({
-          urlHandle: profileRoute.urlHandle,
-          isHistoryPage: true,
-          problemsClient,
-        });
+        mountUserSubmissionsFeature({ urlHandle: profileRoute.urlHandle, isHistoryPage: true });
         return;
       }
 
-      // Ensure the full-width profile container exists before mounting tabs so
-      // activating `#submissions` on initial load hides it cleanly alongside native columns.
-      findProfileMountTarget(document);
-
+      const problemsClient = createProblemsClient();
+      const canonicalUsername = resolveProfileUsername(document, profileRoute.urlHandle);
       const landingOnSubmissions = window.location.hash === "#submissions";
+      await problemsClient.preload(canonicalUsername, {
+        includeModels: !landingOnSubmissions,
+        includeTitles: landingOnSubmissions,
+      });
+
+      let profileWidgetsMounted = false;
+      function mountProfileWidgets() {
+        if (profileWidgetsMounted) return;
+        profileWidgetsMounted = true;
+        mountActivityHeatmapFeature({ urlHandle: profileRoute.urlHandle, problemsClient });
+        mountProblemRatingsFeature({ urlHandle: profileRoute.urlHandle, problemsClient });
+      }
+
+      findProfileMountTarget(document);
       if (landingOnSubmissions) {
         mountUserSubmissionsFeature({
           urlHandle: profileRoute.urlHandle,
-          isHistoryPage: false,
           problemsClient,
+          onProfileTabActivated: mountProfileWidgets,
         });
-      }
-
-      mountActivityHeatmapFeature({
-        urlHandle: profileRoute.urlHandle,
-        problemsClient,
-      });
-      mountProblemRatingsFeature({
-        urlHandle: profileRoute.urlHandle,
-        problemsClient,
-      });
-
-      if (!landingOnSubmissions) {
-        mountUserSubmissionsFeature({
-          urlHandle: profileRoute.urlHandle,
-          isHistoryPage: false,
-          problemsClient,
-        });
+      } else {
+        mountProfileWidgets();
+        mountUserSubmissionsFeature({ urlHandle: profileRoute.urlHandle, problemsClient });
       }
     });
   }
