@@ -1,3 +1,15 @@
+const PENDING_VERDICTS = new Set(["WJ", "WR", ""]);
+const JUDGING_PROGRESS_RE = /^\d+\/\d+$/;
+
+/**
+ * Return true when an AtCoder verdict is still pending or mid-judging
+ * (e.g. `WJ`, `WR`, empty string, or judging progress like `12/45`).
+ */
+export function isPendingVerdict(status) {
+  const text = typeof status === "string" ? status.trim() : "";
+  return PENDING_VERDICTS.has(text) || JUDGING_PROGRESS_RE.test(text);
+}
+
 /**
  * Parse an AtCoder timestamp string such as:
  *   "2026-04-12 22:45:10+0900"
@@ -51,7 +63,7 @@ export function extractSubmissionId(href) {
  *   8: Memory
  *   9: Detail (<a href="/contests/.../submissions/<id>">)
  */
-export function parseSubmissionsDocument(doc) {
+export function parseSubmissionsDocument(doc, { currentPage = null } = {}) {
   if (!doc) return { submissions: [], hasNextPage: false, userRatingClass: null };
 
   const rows = doc.querySelectorAll("table.table tbody tr");
@@ -103,17 +115,44 @@ export function parseSubmissionsDocument(doc) {
     });
   }
 
-  // Detect if a next page link exists in pagination
+  // Detect if a next page link exists in `.pagination` or `.pager`
   let hasNextPage = false;
-  const paginationLinks = doc.querySelectorAll(".pagination a[href]");
+  const nextPageRe =
+    typeof currentPage === "number" && Number.isInteger(currentPage) && currentPage >= 1
+      ? new RegExp(`[?&]page=${currentPage + 1}(?:&|$)`)
+      : null;
+
+  const paginationLinks = doc.querySelectorAll(".pagination a[href], .pager a[href]");
   for (const link of paginationLinks) {
     const rel = (link.getAttribute("rel") || "").toLowerCase();
     const text = (link.textContent || "").trim();
-    const parentLi = link.closest("li");
-    const isDisabled = parentLi?.classList.contains("disabled");
-    if (!isDisabled && (rel === "next" || text === ">" || text === "»" || text === "Next")) {
+    const href = link.getAttribute("href") || "";
+    const parentLi = link.closest?.("li");
+    const isDisabled = parentLi?.classList?.contains("disabled");
+    if (isDisabled) continue;
+
+    if (
+      rel === "next" ||
+      text === ">" ||
+      text === "»" ||
+      text === "Next" ||
+      nextPageRe?.test(href)
+    ) {
       hasNextPage = true;
       break;
+    }
+  }
+
+  // Fallback for numbered Bootstrap pagination without an explicit `>` / `Next` link:
+  // check if the active page item has a non-disabled following sibling with a link.
+  if (!hasNextPage) {
+    const activeItems = doc.querySelectorAll(".pagination li.active");
+    for (const activeLi of activeItems) {
+      const nextLi = activeLi.nextElementSibling;
+      if (nextLi && !nextLi.classList?.contains("disabled") && nextLi.querySelector?.("a[href]")) {
+        hasNextPage = true;
+        break;
+      }
     }
   }
 

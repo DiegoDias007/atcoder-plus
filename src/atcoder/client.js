@@ -1,15 +1,14 @@
 import {
   extractSubmissionId,
+  isPendingVerdict,
   parseSubmissionsDocument,
   parseUserProfileDocument,
 } from "./parsers.js";
 
-const PENDING_VERDICTS = new Set(["WJ", "WR", ""]);
-
 /**
  * Compute a delta-pagination watermark from a user's cached out-of-contest submissions.
- * If any cached submission has a pending verdict (`WJ`/`WR`), marks `hasPendingVerdict: true`
- * so the next fetch refreshes without stopping early.
+ * If any cached submission has a pending verdict (`WJ`/`WR`/`12/45`), marks
+ * `hasPendingVerdict: true` so the next fetch refreshes without stopping early.
  */
 export function computeSubmissionWatermark(submissions) {
   if (!Array.isArray(submissions) || submissions.length === 0) {
@@ -21,7 +20,7 @@ export function computeSubmissionWatermark(submissions) {
 
   for (const sub of submissions) {
     if (!sub) continue;
-    if (PENDING_VERDICTS.has(sub.status || "")) {
+    if (isPendingVerdict(sub.status)) {
       return { latestSubmissionId: null, latestTimestampMs: null, hasPendingVerdict: true };
     }
     const subId =
@@ -79,17 +78,19 @@ export function mergeSubmissions(freshSubmissions, cachedSubmissions) {
 const DEFAULT_UPSOLVE_CACHE_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_PROFILE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_MAX_CACHED_CONTESTS = 30;
+const DEFAULT_MAX_CACHED_PROFILES = 150;
 const DEFAULT_MAX_CONCURRENCY = 3;
 const DEFAULT_MIN_CONCURRENCY = 1;
 const DEFAULT_MIN_REQUEST_INTERVAL_MS = 250;
 const DEFAULT_PROFILE_CONCURRENCY = 2;
-const DEFAULT_MAX_PAGES_PER_USER = 5;
+const DEFAULT_MAX_PAGES_PER_USER = 10;
 const DEFAULT_RATE_LIMIT_BACKOFF_MS = 1000;
 const DEFAULT_MAX_RATE_LIMIT_RETRIES = 3;
 const MAX_RETRY_AFTER_MS = 10_000;
 const UPSOLVE_CONTEST_CACHE_PREFIX = "au_upsolve_contest_v1_";
 const UPSOLVE_CACHE_INDEX_KEY = "au_upsolve_index_v1";
 const UPSOLVE_ACTIVITY_KEY = "au_upsolve_activity_v1";
+const PROFILE_CACHE_INDEX_KEY = "au_user_profile_index_v1";
 const MAX_TRACKED_ACTIVITY_USERS = 300;
 const MAX_ACTIVITY_CONTESTS_PER_USER = 10;
 
@@ -261,6 +262,7 @@ export function createAtCoderClient({
   upsolveCacheTtlMs = DEFAULT_UPSOLVE_CACHE_TTL_MS,
   profileCacheTtlMs = DEFAULT_PROFILE_CACHE_TTL_MS,
   maxCachedContests = DEFAULT_MAX_CACHED_CONTESTS,
+  maxCachedProfiles = DEFAULT_MAX_CACHED_PROFILES,
 } = {}) {
   const profileInFlight = new Map();
   const contestCacheMemory = new Map();
@@ -287,25 +289,40 @@ export function createAtCoderClient({
     return `au_user_profile_v2_${username.toLowerCase()}`;
   }
 
-  function readTasksStatusCache(contestId) {
+  function readTasksStatusCacheEntry(contestId) {
     if (!sessionStorageImpl) return null;
     try {
       const raw = sessionStorageImpl.getItem(getTasksStatusCacheKey(contestId));
       if (!raw) return null;
       const parsed = JSON.parse(raw);
       if (!parsed || !parsed.statuses || typeof parsed.statuses !== "object") return null;
-      return parsed.statuses;
+      return {
+        statuses: parsed.statuses,
+        submissions: Array.isArray(parsed.submissions) ? parsed.submissions : null,
+      };
     } catch (_) {
       return null;
     }
   }
 
-  function writeTasksStatusCache(contestId, statuses) {
+  function readTasksStatusCache(contestId) {
+    return readTasksStatusCacheEntry(contestId)?.statuses || null;
+  }
+
+  function writeTasksStatusCache(contestId, statuses, submissions = null) {
     if (!sessionStorageImpl) return;
     try {
+      const compactSubs = Array.isArray(submissions)
+        ? submissions.map((s) => ({
+            submissionId: s.submissionId ?? null,
+            timestampMs: s.timestampMs,
+            taskScreenName: s.taskScreenName,
+            status: s.status,
+          }))
+        : null;
       sessionStorageImpl.setItem(
         getTasksStatusCacheKey(contestId),
-        JSON.stringify({ savedAt: nowImpl(), statuses })
+        JSON.stringify({ savedAt: nowImpl(), statuses, submissions: compactSubs })
       );
     } catch (_) {
       // Ignore storage quota errors
@@ -527,13 +544,72 @@ export function createAtCoderClient({
     persistContestCacheStore(contestId, store);
   }
 
+  function readProfileCacheIndex() {
+    if (!localStorageImpl) return [];
+    try {
+      const raw = localStorageImpl.getItem(PROFILE_CACHE_INDEX_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((u) => typeof u === "string") : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function writeProfileCacheIndex(index) {
+    if (!localStorageImpl) return;
+    try {
+      localStorageImpl.setItem(PROFILE_CACHE_INDEX_KEY, JSON.stringify(index));
+    } catch (_) {
+      // Ignore storage quota errors
+    }
+  }
+
+  function evictOldestCachedProfile(excludeLower) {
+    if (!localStorageImpl) return false;
+    const index = readProfileCacheIndex();
+    const targetIdx = index.findIndex((u) => u !== excludeLower);
+    if (targetIdx === -1) return false;
+    const [evicted] = index.splice(targetIdx, 1);
+    try {
+      localStorageImpl.removeItem?.(getProfileCacheKey(evicted));
+    } catch (_) {
+      // Ignore storage errors
+    }
+    writeProfileCacheIndex(index);
+    return true;
+  }
+
+  function touchProfileInLru(lower) {
+    if (!localStorageImpl) return;
+    const index = readProfileCacheIndex().filter((u) => u !== lower);
+    index.push(lower);
+    while (index.length > maxCachedProfiles) {
+      const evicted = index.shift();
+      try {
+        localStorageImpl.removeItem?.(getProfileCacheKey(evicted));
+      } catch (_) {
+        // Ignore storage errors
+      }
+    }
+    writeProfileCacheIndex(index);
+  }
+
   function readCachedUserProfile(username) {
     if (!localStorageImpl) return null;
     try {
-      const raw = localStorageImpl.getItem(getProfileCacheKey(username));
+      const key = getProfileCacheKey(username);
+      const raw = localStorageImpl.getItem(key);
       if (!raw) return null;
       const parsed = JSON.parse(raw);
-      if (!parsed || nowImpl() - parsed.savedAt > profileCacheTtlMs) return null;
+      if (!parsed || nowImpl() - parsed.savedAt > profileCacheTtlMs) {
+        try {
+          localStorageImpl.removeItem?.(key);
+        } catch (_) {
+          // Ignore storage errors
+        }
+        return null;
+      }
       return parsed.profile || null;
     } catch (_) {
       return null;
@@ -542,13 +618,19 @@ export function createAtCoderClient({
 
   function writeCachedUserProfile(username, profile) {
     if (!localStorageImpl) return;
-    try {
-      localStorageImpl.setItem(
-        getProfileCacheKey(username),
-        JSON.stringify({ savedAt: nowImpl(), profile })
-      );
-    } catch (_) {
-      // Ignore storage quota errors
+    const lower = username.toLowerCase();
+    const key = getProfileCacheKey(username);
+    const payload = JSON.stringify({ savedAt: nowImpl(), profile });
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        localStorageImpl.setItem(key, payload);
+        touchProfileInLru(lower);
+        return;
+      } catch (_) {
+        if (!evictOldestCachedProfile(lower)) {
+          return;
+        }
+      }
     }
   }
 
@@ -556,22 +638,41 @@ export function createAtCoderClient({
     let resp = null;
     for (let attempt = 0; attempt <= maxRateLimitRetries; attempt++) {
       let cooldown = null;
+      let transientError = false;
       resp = await limiter.run(async (requestEpoch) => {
-        const response = await fetchImpl(url, { credentials: "same-origin" });
+        let response;
+        try {
+          response = await fetchImpl(url, { credentials: "same-origin" });
+        } catch (_) {
+          transientError = true;
+          return { ok: false, status: 0, text: async () => "" };
+        }
         if (response.status === 429) {
           if (attempt < maxRateLimitRetries) {
             cooldown = limiter.onRateLimit(attempt, response);
           }
+        } else if (response.status === 502 || response.status === 503 || response.status === 504) {
+          transientError = true;
         } else if (response.ok) {
           limiter.onSuccess(requestEpoch);
         }
         return response;
       });
-      if (resp.status !== 429) {
+      if (resp.status !== 429 && !transientError) {
+        return resp;
+      }
+      if (attempt >= maxRateLimitRetries) {
         return resp;
       }
       if (cooldown) {
         await cooldown;
+      } else {
+        const jitter = 0.85 + 0.3 * randomImpl();
+        const delayMs = Math.max(
+          Math.round(rateLimitBackoffMs * 2 ** attempt * jitter),
+          parseRetryAfterMs(resp)
+        );
+        await sleepImpl(delayMs);
       }
     }
     return resp;
@@ -601,7 +702,9 @@ export function createAtCoderClient({
 
     const html = await resp.text();
     const doc = parseHtml(html);
-    const { submissions, hasNextPage, userRatingClass } = parseSubmissions(doc);
+    const { submissions, hasNextPage, userRatingClass } = parseSubmissions(doc, {
+      currentPage: page,
+    });
     return { ok: true, status: resp.status, submissions, hasNextPage, userRatingClass };
   }
 
@@ -620,16 +723,16 @@ export function createAtCoderClient({
       const pageResult = await fetchParsedSubmissionsPage(contestId, username, page);
 
       if (!pageResult.ok) {
-        if (page === 1) {
-          return {
-            ok: false,
-            submissions: [],
-            userRatingClass: null,
-            incremental,
-            reachedWatermark: false,
-          };
-        }
-        break;
+        // Never return `ok: true` on a partial page failure so callers do not
+        // overwrite a complete cached snapshot with truncated page-1-only data.
+        return {
+          ok: false,
+          partial: page > 1,
+          submissions: collected,
+          userRatingClass: discoveredRatingClass,
+          incremental,
+          reachedWatermark: false,
+        };
       }
 
       const { submissions, hasNextPage, userRatingClass } = pageResult;
@@ -779,17 +882,21 @@ export function createAtCoderClient({
 
   /**
    * Fetch the logged-in user's submissions for a contest via `/submissions/me`.
-   * Returns `null` if the user is not logged in or the request fails.
-   * Stops pagination early if `stopWhen(collected)` returns true.
+   * Returns `null` if the user is not logged in or any page fails (preventing partial overwrites).
+   * Stops pagination early if `stopWhen(collected)` returns true or once a previously
+   * cached watermark (`stopAtSubmissionId` / `stopAtTimestampMs`) is reached.
    */
-  async function fetchMyContestSubmissions(contestId, { maxPages = 10, stopWhen } = {}) {
+  async function fetchMyContestSubmissions(
+    contestId,
+    { maxPages = 10, stopWhen, stopAtSubmissionId = null, stopAtTimestampMs = null } = {}
+  ) {
     const collected = [];
 
     for (let page = 1; page <= maxPages; page++) {
       const url = `/contests/${encodeURIComponent(contestId)}/submissions/me?page=${page}`;
       const resp = await fetchWithRetry(url);
       if (!resp.ok) {
-        return page === 1 ? null : collected;
+        return null;
       }
       if (typeof resp.url === "string" && resp.url.includes("/login")) {
         return null;
@@ -797,12 +904,33 @@ export function createAtCoderClient({
 
       const html = await resp.text();
       const doc = parseHtml(html);
-      const { submissions, hasNextPage } = parseSubmissions(doc);
+      const { submissions, hasNextPage } = parseSubmissions(doc, { currentPage: page });
       if (submissions.length === 0) break;
 
-      collected.push(...submissions);
+      let reachedWatermark = false;
+      for (const sub of submissions) {
+        const subId =
+          typeof sub.submissionId === "number"
+            ? sub.submissionId
+            : extractSubmissionId(sub.submissionUrl);
 
-      if (!hasNextPage || stopWhen?.(collected)) {
+        if (stopAtSubmissionId != null && subId != null && subId <= stopAtSubmissionId) {
+          reachedWatermark = true;
+          break;
+        }
+        if (
+          stopAtSubmissionId == null &&
+          stopAtTimestampMs != null &&
+          typeof sub.timestampMs === "number" &&
+          sub.timestampMs <= stopAtTimestampMs
+        ) {
+          reachedWatermark = true;
+          break;
+        }
+        collected.push(sub);
+      }
+
+      if (reachedWatermark || !hasNextPage || stopWhen?.(collected)) {
         break;
       }
     }
@@ -815,6 +943,7 @@ export function createAtCoderClient({
     writeContestUserUpsolveCache,
     readUpsolveActivity,
     recordUpsolveActivity,
+    readTasksStatusCacheEntry,
     readTasksStatusCache,
     writeTasksStatusCache,
     fetchContestOutOfContestSubmissions,

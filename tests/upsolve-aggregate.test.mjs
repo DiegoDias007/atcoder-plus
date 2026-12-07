@@ -138,6 +138,12 @@ test("aggregateUserUpsolves returns hasAnyActivity=false when only CE or in-cont
       score: 0,
       status: "CE",
     },
+    {
+      timestampMs: Date.parse("2026-04-12T22:55:00+09:00"),
+      taskScreenName: "abc400_c",
+      score: 0,
+      status: "12/45",
+    },
   ];
 
   const agg = aggregateUserUpsolves("friend5", submissions, endTimeMs, null);

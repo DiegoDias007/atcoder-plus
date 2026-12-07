@@ -1,3 +1,4 @@
+import { computeSubmissionWatermark, mergeSubmissions } from "../../atcoder/client.js";
 import { extractTaskScreenName } from "../../atcoder/parsers.js";
 import { areAllTasksAccepted, computeTaskStatuses, getVerdictBadgeMeta } from "./status.js";
 
@@ -261,18 +262,42 @@ export async function mountTasksStatusFeature({ contestId, client, doc = documen
   const allowedTaskSet = new Set(taskRows.map((entry) => entry.taskScreenName));
 
   // Paint immediately from sessionStorage cache to avoid flicker on back-navigation
-  const cached = client.readTasksStatusCache(contestId);
-  if (cached) {
-    applyTaskStatuses(taskRows, cached, doc);
+  const cacheEntry = client.readTasksStatusCacheEntry
+    ? client.readTasksStatusCacheEntry(contestId)
+    : null;
+  const cachedStatuses = cacheEntry ? cacheEntry.statuses : client.readTasksStatusCache(contestId);
+  const cachedSubmissions = cacheEntry?.submissions || null;
+  if (cachedStatuses) {
+    applyTaskStatuses(taskRows, cachedStatuses, doc);
   }
 
-  // Always revalidate in the background so newly submitted solutions update right away
-  const submissions = await client.fetchMyContestSubmissions(contestId, {
-    stopWhen: (collected) => areAllTasksAccepted(collected, allowedTaskSet),
-  });
-  if (!submissions) return;
+  // Use incremental watermark pagination when cached submissions have no pending verdicts
+  const watermark =
+    Array.isArray(cachedSubmissions) && cachedSubmissions.length > 0
+      ? computeSubmissionWatermark(cachedSubmissions)
+      : null;
+  const incremental = Boolean(
+    watermark &&
+      !watermark.hasPendingVerdict &&
+      (watermark.latestSubmissionId != null || watermark.latestTimestampMs != null)
+  );
 
-  const freshStatuses = computeTaskStatuses(submissions, allowedTaskSet);
-  client.writeTasksStatusCache(contestId, freshStatuses);
+  // Always revalidate in the background so newly submitted solutions update right away
+  const fetchedSubmissions = await client.fetchMyContestSubmissions(contestId, {
+    stopAtSubmissionId: incremental ? watermark.latestSubmissionId : null,
+    stopAtTimestampMs: incremental ? watermark.latestTimestampMs : null,
+    stopWhen: (collected) =>
+      areAllTasksAccepted(
+        incremental ? mergeSubmissions(collected, cachedSubmissions) : collected,
+        allowedTaskSet
+      ),
+  });
+  if (!fetchedSubmissions) return;
+
+  const effectiveSubmissions = incremental
+    ? mergeSubmissions(fetchedSubmissions, cachedSubmissions)
+    : fetchedSubmissions;
+  const freshStatuses = computeTaskStatuses(effectiveSubmissions, allowedTaskSet);
+  client.writeTasksStatusCache(contestId, freshStatuses, effectiveSubmissions);
   applyTaskStatuses(taskRows, freshStatuses, doc);
 }

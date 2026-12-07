@@ -484,3 +484,43 @@ test("mountTasksStatusFeature leaves table unmodified when user is logged out an
   assert.equal(headerRow.children.length, 2);
   assert.equal(rows[0].children[1].firstElementChild.tagName, "A");
 });
+
+test("mountTasksStatusFeature uses incremental watermark from sessionStorage and merges delta submissions", async () => {
+  const { rows, doc } = createFakeTasksDocument([
+    { letter: "A", screenName: "abc400_a", name: "Task A" },
+    { letter: "B", screenName: "abc400_b", name: "Task B" },
+  ]);
+
+  let receivedOptions = null;
+  let writtenStatuses = null;
+  let writtenSubs = null;
+
+  const client = {
+    readTasksStatusCacheEntry: () => ({
+      statuses: { abc400_a: "AC" },
+      submissions: [
+        { submissionId: 100, timestampMs: 1_000, taskScreenName: "abc400_a", status: "AC" },
+      ],
+    }),
+    readTasksStatusCache: () => ({ abc400_a: "AC" }),
+    writeTasksStatusCache: (_contestId, statuses, subs) => {
+      writtenStatuses = statuses;
+      writtenSubs = subs;
+    },
+    fetchMyContestSubmissions: async (_contestId, options) => {
+      receivedOptions = options;
+      return [{ submissionId: 101, timestampMs: 2_000, taskScreenName: "abc400_b", status: "WA" }];
+    },
+  };
+
+  await mountTasksStatusFeature({ contestId: "abc400", client, doc });
+
+  assert.equal(receivedOptions.stopAtSubmissionId, 100);
+  assert.deepEqual(writtenStatuses, { abc400_a: "AC", abc400_b: "WA" });
+  assert.deepEqual(
+    writtenSubs.map((s) => s.submissionId),
+    [101, 100]
+  );
+  assert.equal(rows[0].children[0].classList.contains("au-task-bar-ac"), true);
+  assert.equal(rows[1].children[0].classList.contains("au-task-bar-warn"), true);
+});

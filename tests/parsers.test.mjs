@@ -3,8 +3,10 @@ import test from "node:test";
 import {
   extractSubmissionId,
   extractTaskScreenName,
+  isPendingVerdict,
   normalizeStandingsFlagSrc,
   parseAtCoderTimestamp,
+  parseSubmissionsDocument,
   parseUserProfileDocument,
 } from "../src/atcoder/parsers.js";
 
@@ -101,4 +103,89 @@ test("parseUserProfileDocument extracts ratingClass, compact flagSrc, and rating
     flagSrc: "//img.atcoder.jp/assets/flag/BR.png",
     iconSrc: "//img.atcoder.jp/assets/icon/crown_gold.png",
   });
+});
+
+test("isPendingVerdict matches WJ, WR, empty, and active judging progress like 12/45", () => {
+  assert.equal(isPendingVerdict("WJ"), true);
+  assert.equal(isPendingVerdict("WR"), true);
+  assert.equal(isPendingVerdict(""), true);
+  assert.equal(isPendingVerdict("12/45"), true);
+  assert.equal(isPendingVerdict("AC"), false);
+  assert.equal(isPendingVerdict("WA"), false);
+  assert.equal(isPendingVerdict("CE"), false);
+});
+
+test("parseSubmissionsDocument parses rows, CE colspan rows, and numbered pagination without explicit next arrow", () => {
+  const makeLink = (href, text, { rel = "", disabled = false } = {}) => ({
+    textContent: text,
+    getAttribute: (attr) => (attr === "href" ? href : attr === "rel" ? rel : null),
+    closest: () => ({ classList: { contains: (c) => disabled && c === "disabled" } }),
+  });
+
+  const makeRow = ({ time, taskHref, ratingClass, score, statusText, detailHref }) => {
+    const cells = [
+      { querySelector: () => ({ textContent: time }), textContent: time },
+      { querySelector: () => makeLink(taskHref, "Task") },
+      {
+        querySelector: () => (ratingClass ? { classList: [ratingClass] } : null),
+      },
+      { textContent: "C++" },
+      { textContent: score },
+      { textContent: "100 Byte" },
+      { querySelector: () => ({ textContent: statusText }), textContent: statusText },
+    ];
+    return {
+      querySelectorAll: (sel) => (sel === "td" ? cells : []),
+      querySelector: (sel) =>
+        sel.includes("/submissions/") ? makeLink(detailHref, "Detail") : null,
+    };
+  };
+
+  const rows = [
+    makeRow({
+      time: "2026-04-12 22:45:10+0900",
+      taskHref: "/contests/abc400/tasks/abc400_c",
+      ratingClass: "user-cyan",
+      score: "300",
+      statusText: "AC",
+      detailHref: "/contests/abc400/submissions/51000002",
+    }),
+    makeRow({
+      time: "2026-04-12 22:40:00+0900",
+      taskHref: "/contests/abc400/tasks/abc400_d",
+      ratingClass: null,
+      score: "0",
+      statusText: "12/45",
+      detailHref: "/contests/abc400/submissions/51000001",
+    }),
+  ];
+
+  // Numbered pagination with only "1" and "2" (no ">" or "»" arrow)
+  const page2Link = makeLink("/contests/abc400/submissions?f.User=alice&page=2", "2");
+  const numberedDoc = {
+    querySelectorAll: (sel) => {
+      if (sel === "table.table tbody tr") return rows;
+      if (sel.includes(".pagination a[href]")) return [page2Link];
+      return [];
+    },
+  };
+
+  const parsed = parseSubmissionsDocument(numberedDoc, { currentPage: 1 });
+  assert.equal(parsed.submissions.length, 2);
+  assert.equal(parsed.userRatingClass, "user-cyan");
+  assert.equal(parsed.submissions[0].submissionId, 51000002);
+  assert.equal(parsed.submissions[0].status, "AC");
+  assert.equal(parsed.submissions[1].status, "12/45");
+  assert.equal(parsed.hasNextPage, true);
+
+  // Disabled next link on last page returns hasNextPage=false
+  const disabledNext = makeLink("/contests/abc400/submissions?page=2", "»", { disabled: true });
+  const lastPageDoc = {
+    querySelectorAll: (sel) => {
+      if (sel === "table.table tbody tr") return rows;
+      if (sel.includes(".pagination a[href]")) return [disabledNext];
+      return [];
+    },
+  };
+  assert.equal(parseSubmissionsDocument(lastPageDoc, { currentPage: 2 }).hasNextPage, false);
 });

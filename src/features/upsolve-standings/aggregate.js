@@ -1,4 +1,10 @@
+import { isPendingVerdict } from "../../atcoder/parsers.js";
+
 export const IGNORED_VERDICTS = new Set(["CE", "WJ", "WR", ""]);
+
+function isIgnoredVerdict(status) {
+  return status === "CE" || isPendingVerdict(status);
+}
 
 /**
  * Build a deduplicated list of target handles (favorites + logged-in user).
@@ -124,7 +130,7 @@ export function aggregateUserUpsolves(username, submissions, endTimeMs, allowedT
     if (firstAcIndex !== -1) {
       let wrongBeforeAc = 0;
       for (let i = 0; i < firstAcIndex; i++) {
-        if (!IGNORED_VERDICTS.has(list[i].status)) {
+        if (!isIgnoredVerdict(list[i].status)) {
           wrongBeforeAc++;
         }
       }
@@ -154,7 +160,7 @@ export function aggregateUserUpsolves(username, submissions, endTimeMs, allowedT
       let wrongAttempts = 0;
       let latestSub = null;
       for (const sub of list) {
-        if (!IGNORED_VERDICTS.has(sub.status)) {
+        if (!isIgnoredVerdict(sub.status)) {
           wrongAttempts++;
           latestSub = sub;
         }

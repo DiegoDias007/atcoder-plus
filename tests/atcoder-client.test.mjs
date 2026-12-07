@@ -504,3 +504,111 @@ test("AtCoder client ignores pre-429 in-flight 200 responses so backoff is not u
 
   assert.equal(client.getConcurrencyLimit(), 1);
 });
+
+test("computeSubmissionWatermark treats active judging progress (e.g. 12/45) as pending", () => {
+  const wm = computeSubmissionWatermark([
+    {
+      submissionId: 401,
+      timestampMs: 4_000,
+      taskScreenName: "abc400_f",
+      score: 0,
+      status: "12/45",
+    },
+    { submissionId: 400, timestampMs: 3_000, taskScreenName: "abc400_e", score: 500, status: "AC" },
+  ]);
+  assert.equal(wm.hasPendingVerdict, true);
+  assert.equal(wm.latestSubmissionId, null);
+});
+
+test("partial page failure on page 2+ does not invoke onUserFetched or return truncated /submissions/me", async () => {
+  const client = createAtCoderClient({
+    minRequestIntervalMs: 0,
+    maxRateLimitRetries: 0,
+    fetchImpl: async (url) => {
+      if (url.includes("page=2")) {
+        return { ok: false, status: 500, text: async () => "" };
+      }
+      return { ok: true, status: 200, url, text: async () => url };
+    },
+    parseHtml: (h) => h,
+    parseSubmissions: () => ({
+      submissions: [
+        {
+          submissionId: 100,
+          timestampMs: 2_000,
+          taskScreenName: "abc400_a",
+          score: 100,
+          status: "AC",
+        },
+      ],
+      hasNextPage: true,
+      userRatingClass: "user-cyan",
+    }),
+  });
+
+  let calledOnUserFetched = false;
+  await client.fetchContestOutOfContestSubmissions("abc400", ["friend2"], 1_000, {
+    onUserFetched() {
+      calledOnUserFetched = true;
+    },
+  });
+  assert.equal(calledOnUserFetched, false, "partial page failure must not overwrite cached user");
+
+  const mySubs = await client.fetchMyContestSubmissions("abc400");
+  assert.equal(mySubs, null, "partial page failure on /submissions/me must return null");
+});
+
+test("fetchWithRetry retries transient 503 responses and fetchMyContestSubmissions stops at watermark", async () => {
+  let attempts = 0;
+  const fetchedUrls = [];
+  const client = createAtCoderClient({
+    minRequestIntervalMs: 0,
+    rateLimitBackoffMs: 10,
+    maxRateLimitRetries: 2,
+    sleepImpl: async () => {},
+    fetchImpl: async (url) => {
+      fetchedUrls.push(url);
+      attempts += 1;
+      if (attempts === 1) {
+        return { ok: false, status: 503, text: async () => "" };
+      }
+      return { ok: true, status: 200, url, text: async () => url };
+    },
+    parseHtml: (h) => h,
+    parseSubmissions: () => ({
+      submissions: [
+        { submissionId: 502, timestampMs: 3_000, taskScreenName: "abc400_b", status: "AC" },
+        { submissionId: 501, timestampMs: 2_000, taskScreenName: "abc400_a", status: "AC" },
+      ],
+      hasNextPage: true,
+    }),
+  });
+
+  const subs = await client.fetchMyContestSubmissions("abc400", { stopAtSubmissionId: 501 });
+  assert.equal(attempts, 2);
+  assert.equal(fetchedUrls.length, 2);
+  assert.deepEqual(
+    subs.map((s) => s.submissionId),
+    [502]
+  );
+});
+
+test("AtCoder client bounds user profile cache with LRU eviction", async () => {
+  const local = createMemoryStorage();
+  const client = createAtCoderClient({
+    localStorageImpl: local,
+    minRequestIntervalMs: 0,
+    maxCachedProfiles: 2,
+    fetchImpl: async () => ({ ok: true, status: 200, text: async () => "<p>" }),
+    parseHtml: (h) => h,
+    parseUserProfile: () => ({ ratingClass: "user-green", flagSrc: null, iconSrc: null }),
+  });
+
+  await client.fetchUserProfile("alice");
+  await client.fetchUserProfile("bob");
+  await client.fetchUserProfile("charlie");
+
+  assert.equal(local.hasKey("au_user_profile_v2_alice"), false);
+  assert.equal(local.hasKey("au_user_profile_v2_bob"), true);
+  assert.equal(local.hasKey("au_user_profile_v2_charlie"), true);
+});
