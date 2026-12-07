@@ -25,22 +25,3 @@ td.au-task-bar-pending {
 .au-task-name-main {
   min-width: 0;
 }
-
-.au-task-status-badge {
-  flex-shrink: 0;
-  display: inline-block;
-  vertical-align: middle;
-  cursor: default;
-}
-
-.tooltip.au-task-status-tooltip {
-  position: fixed !important;
-  z-index: 10000;
-  pointer-events: none;
-  white-space: nowrap;
-}
-
-.tooltip.au-task-status-tooltip .tooltip-inner {
-  max-width: none;
-  white-space: nowrap;
-}

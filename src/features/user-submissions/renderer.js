@@ -1,4 +1,5 @@
 import { el } from "../../shared/dom.js";
+import { attachVerdictTooltip, createVerdictBadge } from "../../shared/verdict-badge.js";
 import {
   formatCodeSize,
   formatExecTime,
@@ -17,13 +18,6 @@ const COLUMNS = [
   { key: "execution_time", label: "Exec Time", sortable: true },
   { key: "detail", label: "" },
 ];
-
-const verdictClass = (r) =>
-  r === "AC"
-    ? "label label-success"
-    : r === "WJ" || r === "WR"
-      ? "label label-default"
-      : "label label-warning";
 
 function bindPager(wrap, onPageChange, onLoadOlder) {
   const [prevBtn, nextBtn] = wrap.querySelectorAll("button");
@@ -86,7 +80,9 @@ export function createUserSubmissionsView({
   const loadOlderBtn = q(".au-load-older");
   const refreshBtn = q(".au-refresh");
   const errorEl = q(".au-submissions-error");
+  const table = q(".au-submissions-table");
   const tbody = q("tbody");
+  attachVerdictTooltip(table, doc);
   const pagers = Array.from(root.querySelectorAll(".au-submissions-pager")).map((wrap) =>
     bindPager(
       wrap,
@@ -214,7 +210,7 @@ export function createUserSubmissionsView({
             el(
               "td",
               { className: "au-submissions-cell-center" },
-              el("span", { className: verdictClass(s.result), text: s.result || "-" }, null, doc),
+              createVerdictBadge(s.result, { doc }),
               doc
             ),
             el(

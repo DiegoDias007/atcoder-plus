@@ -409,7 +409,7 @@ test("mountTasksStatusFeature applies left accent bars, right-aligned badges, an
   assert.equal(wrapA.children[0].firstElementChild.textContent, "Task A");
   const badgeA = wrapA.children[1];
   assert.equal(badgeA.textContent, "AC");
-  assert.equal(badgeA.className, "label label-success au-task-status-badge");
+  assert.equal(badgeA.className, "label label-success au-verdict-badge");
   assert.equal(badgeA.dataset.auTooltip, "Accepted");
   assert.equal(badgeA.getAttribute("aria-label"), "Accepted");
 
@@ -417,7 +417,7 @@ test("mountTasksStatusFeature applies left accent bars, right-aligned badges, an
   assert.equal(rows[1].children[0].classList.contains("au-task-bar-warn"), true);
   const badgeB = rows[1].children[1].firstElementChild.children[1];
   assert.equal(badgeB.textContent, "CE");
-  assert.equal(badgeB.className, "label label-warning au-task-status-badge");
+  assert.equal(badgeB.className, "label label-warning au-verdict-badge");
   assert.equal(badgeB.dataset.auTooltip, "Compilation Error");
 
   // Row C shows WA warning bar + badge
@@ -432,7 +432,7 @@ test("mountTasksStatusFeature applies left accent bars, right-aligned badges, an
   assert.equal(rows[3].children[1].firstElementChild.children.length, 1);
 
   // Hovering a badge displays the floating Bootstrap tooltip with fixed positioning and mouseout hides it
-  const tooltipEl = doc.getElementById("au-task-status-tooltip");
+  const tooltipEl = doc.getElementById("au-verdict-tooltip");
   assert.ok(tooltipEl);
   assert.equal(tooltipEl.style.position, "fixed");
 
