@@ -14,6 +14,12 @@ Spot your `AC`, `WA`, and `TLE` verdicts instantly on any contest's **Tasks** pa
 
 ![AtCoder Plus Tasks Page Status Indicators](docs/images/tasks.png)
 
+### Profile Submissions Tab
+
+Browse any user's recent and historical submissions right from their profile page with sortable columns and pagination.
+
+![AtCoder Plus Profile Submissions Tab](docs/images/user-submissions.png)
+
 ### Profile Activity Heatmap
 
 Track daily solving streaks and yearly progress on any user's AtCoder profile.
@@ -25,12 +31,6 @@ Track daily solving streaks and yearly progress on any user's AtCoder profile.
 Visualize solved problems by AtCoder difficulty tier right on the profile page.
 
 ![AtCoder Plus Profile Problem Ratings Chart](docs/images/problem-ratings.png)
-
-### Profile Submissions Tab
-
-Browse any user's recent and historical submissions right from their profile page with sortable columns and pagination.
-
-![AtCoder Plus Profile Submissions Tab](docs/images/user-submissions.png)
 
 ## Build and Install (Chrome)
 
@@ -58,9 +58,9 @@ npm run format     # Auto-format files with Biome
 - **Solved count column**: Adds a `Solved` column next to `Score` across main and virtual standings tables.
 - **Continuous upsolved rows**: On finished contests with **Favorites Only** enabled, displays out-of-contest `*` rows below official participants and above non-participating `-` rows, complete with rating colors, flags, rating icons, upsolved scores, direct links to each task's latest AC submission, and a hover magnifying glass to all contest submissions for that user.
 - **Tasks page status indicators**: Adds a left-edge colored accent bar on each solved/attempted problem's letter cell alongside a right-aligned AtCoder-native verdict badge (`AC`, `WA`, `CE`, `TLE`, etc.) with hover tooltips on `/contests/<id>/tasks`.
-- **Profile activity heatmap**: Adds a daily solved-problems calendar heatmap to `/users/<handle>` with a year selector (`Choose year`), hover tooltips, intensity legend, and summary stats (`solved for all time`, `solved for the last year` / selected year, and `solved for the last month`).
-- **Profile problem ratings**: Displays an AtCoder-colored difficulty distribution bar chart of all solved problems directly below the activity heatmap on `/users/<handle>`.
 - **Profile submissions tab**: Adds a `Submissions` tab to `/users/<handle>` (and links to it from `/users/<handle>/history`) showing paginated, sortable submissions with problem titles, languages, scores, code sizes, verdicts, execution times, detail links, and on-demand older history loading.
+- **Profile activity heatmap**: Adds a daily solved-problems calendar heatmap to `/users/<handle>` with a year selector (`Choose year`), hover tooltips, and summary stats (`solved for all time`, `solved for the last year` / selected year, and `solved for the last month`).
+- **Profile problem ratings**: Displays an AtCoder-colored difficulty distribution bar chart of all solved problems directly below the activity heatmap on `/users/<handle>`.
 
 ## Project Structure
 
