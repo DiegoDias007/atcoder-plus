@@ -1,8 +1,8 @@
-import { el, positionRelativeTooltip, svgEl } from "../../shared/dom.js";
+import { positionRelativeTooltip } from "../../shared/dom.js";
 import { computeYAxisTicks } from "./aggregate.js";
 
 const CHART_HEIGHT = 300;
-const MARGIN = { top: 16, right: 16, bottom: 32, left: 42 };
+const M = { top: 16, right: 16, bottom: 32, left: 42 };
 const MIN_CHART_WIDTH = 1040;
 const MIN_SLOT_WIDTH = 34;
 
@@ -10,42 +10,30 @@ const formatTip = (b) =>
   `${b.rangeLabel ?? b.rating}: ${b.count} ${b.count === 1 ? "problem" : "problems"} solved`;
 
 export function createProblemRatingsView({ onRefresh } = {}) {
-  const statusText = el("span", { className: "au-ratings-status text-muted" });
-  const refreshBtn = el(
-    "button",
-    {
-      type: "button",
-      className: "btn btn-default btn-sm au-ratings-refresh",
-      title: "Refresh problem ratings",
-      "aria-label": "Refresh problem ratings",
-      on: { click: () => onRefresh?.() },
-    },
-    el("span", { className: "glyphicon glyphicon-refresh", "aria-hidden": "true" })
-  );
-  const svgScroll = el("div", { className: "au-ratings-svg-scroll" });
-  const tooltip = el("div", { className: "au-ratings-tooltip", hidden: true });
-  const chartWrap = el("div", { className: "au-ratings-chart-wrap" }, [svgScroll, tooltip]);
-  const errorBanner = el("div", { className: "au-ratings-error text-danger", hidden: true });
+  const section = document.createElement("section");
+  section.className = "au-ratings-section";
+  section.innerHTML = `<div class="au-ratings-heading-row">
+    <h3 class="au-ratings-heading">Problem Ratings</h3>
+    <div class="au-ratings-controls">
+      <span class="au-ratings-status text-muted"></span>
+      <button type="button" class="btn btn-default btn-sm au-ratings-refresh" title="Refresh problem ratings" aria-label="Refresh problem ratings"><span class="glyphicon glyphicon-refresh" aria-hidden="true"></span></button>
+    </div>
+  </div>
+  <div class="panel panel-default au-ratings-panel"><div class="panel-body au-ratings-panel-body">
+    <div class="au-ratings-legend"><span class="au-ratings-legend-swatch"></span><span class="au-ratings-legend-label">Problems Solved</span></div>
+    <div class="au-ratings-chart-wrap"><div class="au-ratings-svg-scroll"></div><div class="au-ratings-tooltip" hidden></div></div>
+    <div class="au-ratings-error text-danger" hidden></div>
+  </div></div>`;
 
-  const section = el("section", { className: "au-ratings-section" }, [
-    el("div", { className: "au-ratings-heading-row" }, [
-      el("h3", { className: "au-ratings-heading", text: "Problem Ratings" }),
-      el("div", { className: "au-ratings-controls" }, [statusText, refreshBtn]),
-    ]),
-    el(
-      "div",
-      { className: "panel panel-default au-ratings-panel" },
-      el("div", { className: "panel-body au-ratings-panel-body" }, [
-        el("div", { className: "au-ratings-legend" }, [
-          el("span", { className: "au-ratings-legend-swatch" }),
-          el("span", { className: "au-ratings-legend-label", text: "Problems Solved" }),
-        ]),
-        chartWrap,
-        errorBanner,
-      ])
-    ),
-  ]);
+  const q = (s) => section.querySelector(s);
+  const statusText = q(".au-ratings-status");
+  const refreshBtn = q(".au-ratings-refresh");
+  const chartWrap = q(".au-ratings-chart-wrap");
+  const svgScroll = q(".au-ratings-svg-scroll");
+  const tooltip = q(".au-ratings-tooltip");
+  const errorBanner = q(".au-ratings-error");
 
+  refreshBtn.addEventListener("click", () => onRefresh?.());
   const hideTooltip = () => {
     tooltip.hidden = true;
   };
@@ -56,7 +44,6 @@ export function createProblemRatingsView({ onRefresh } = {}) {
     tooltip.hidden = false;
     positionRelativeTooltip(tooltip, chartWrap, bar, { pad: 4, gap: 8 });
   };
-
   svgScroll.addEventListener("mouseover", (e) => {
     const bar = e.target?.closest?.("rect.au-ratings-bar");
     if (bar) showTooltip(bar);
@@ -65,9 +52,8 @@ export function createProblemRatingsView({ onRefresh } = {}) {
     if (
       e.target?.closest?.("rect.au-ratings-bar") &&
       !e.relatedTarget?.closest?.("rect.au-ratings-bar")
-    ) {
+    )
       hideTooltip();
-    }
   });
   svgScroll.addEventListener("focusin", (e) => {
     const bar = e.target?.closest?.("rect.au-ratings-bar");
@@ -106,104 +92,49 @@ export function createProblemRatingsView({ onRefresh } = {}) {
           : deferred
             ? "Scroll to load solved problem ratings..."
             : "No rated problems solved yet.";
-      svgScroll.replaceChildren(el("div", { className: "au-ratings-empty text-muted", text: msg }));
+      svgScroll.innerHTML = `<div class="au-ratings-empty text-muted">${msg}</div>`;
       return;
     }
 
-    const plotHeight = CHART_HEIGHT - MARGIN.top - MARGIN.bottom;
-    const plotWidth = Math.max(
-      MIN_CHART_WIDTH - MARGIN.left - MARGIN.right,
-      buckets.length * MIN_SLOT_WIDTH
-    );
-    const totalWidth = MARGIN.left + plotWidth + MARGIN.right;
-    const slotWidth = plotWidth / buckets.length;
-    const barWidth = Math.max(12, Math.min(40, slotWidth * 0.68));
+    const plotH = CHART_HEIGHT - M.top - M.bottom;
+    const plotW = Math.max(MIN_CHART_WIDTH - M.left - M.right, buckets.length * MIN_SLOT_WIDTH);
+    const totalW = M.left + plotW + M.right;
+    const slotW = plotW / buckets.length;
+    const barW = Math.max(12, Math.min(40, slotW * 0.68));
     const { ticks, top } = computeYAxisTicks(maxCount);
 
-    const svg = svgEl("svg", {
-      class: "au-ratings-svg",
-      viewBox: `0 0 ${totalWidth} ${CHART_HEIGHT}`,
-      role: "img",
-      "aria-label": "Problem ratings bar chart",
-    });
-
+    const parts = [
+      `<svg class="au-ratings-svg" viewBox="0 0 ${totalW} ${CHART_HEIGHT}" role="img" aria-label="Problem ratings bar chart">`,
+    ];
     for (const tick of ticks) {
-      const y = MARGIN.top + plotHeight - (tick / top) * plotHeight;
-      svg.appendChild(
-        svgEl("line", {
-          class: tick === 0 ? "au-ratings-axis-line" : "au-ratings-grid-line",
-          x1: MARGIN.left,
-          y1: y,
-          x2: MARGIN.left + plotWidth,
-          y2: y,
-        })
-      );
-      svg.appendChild(
-        svgEl(
-          "text",
-          { class: "au-ratings-axis-label", x: MARGIN.left - 8, y: y + 4, "text-anchor": "end" },
-          tick
-        )
+      const y = M.top + plotH - (tick / top) * plotH;
+      parts.push(
+        `<line class="${tick === 0 ? "au-ratings-axis-line" : "au-ratings-grid-line"}" x1="${M.left}" y1="${y}" x2="${M.left + plotW}" y2="${y}"/>`,
+        `<text class="au-ratings-axis-label" x="${M.left - 8}" y="${y + 4}" text-anchor="end">${tick}</text>`
       );
     }
-
-    svg.appendChild(
-      svgEl("line", {
-        class: "au-ratings-axis-line",
-        x1: MARGIN.left,
-        y1: MARGIN.top,
-        x2: MARGIN.left,
-        y2: MARGIN.top + plotHeight,
-      })
+    parts.push(
+      `<line class="au-ratings-axis-line" x1="${M.left}" y1="${M.top}" x2="${M.left}" y2="${M.top + plotH}"/>`
     );
 
     buckets.forEach((b, idx) => {
-      const cx = MARGIN.left + slotWidth * (idx + 0.5);
-      svg.appendChild(
-        svgEl("line", {
-          class: "au-ratings-grid-line-v",
-          x1: cx,
-          y1: MARGIN.top,
-          x2: cx,
-          y2: MARGIN.top + plotHeight,
-        })
+      const cx = M.left + slotW * (idx + 0.5);
+      parts.push(
+        `<line class="au-ratings-grid-line-v" x1="${cx}" y1="${M.top}" x2="${cx}" y2="${M.top + plotH}"/>`
       );
       if (b.count > 0) {
-        const h = Math.max(2, (b.count / top) * plotHeight);
+        const h = Math.max(2, (b.count / top) * plotH);
         const tip = formatTip(b);
-        svg.appendChild(
-          svgEl("rect", {
-            class: "au-ratings-bar",
-            x: cx - barWidth / 2,
-            y: MARGIN.top + plotHeight - h,
-            width: barWidth,
-            height: h,
-            fill: b.fill,
-            stroke: b.stroke,
-            "data-rating": b.rating,
-            "data-count": b.count,
-            "data-tooltip": tip,
-            tabindex: 0,
-            role: "img",
-            "aria-label": tip,
-          })
+        parts.push(
+          `<rect class="au-ratings-bar" x="${cx - barW / 2}" y="${M.top + plotH - h}" width="${barW}" height="${h}" fill="${b.fill}" stroke="${b.stroke}" data-rating="${b.rating}" data-count="${b.count}" data-tooltip="${tip}" tabindex="0" role="img" aria-label="${tip}"/>`
         );
       }
-      svg.appendChild(
-        svgEl(
-          "text",
-          {
-            class: "au-ratings-axis-label",
-            x: cx,
-            y: MARGIN.top + plotHeight + 18,
-            "text-anchor": "middle",
-          },
-          b.label ?? b.rating
-        )
+      parts.push(
+        `<text class="au-ratings-axis-label" x="${cx}" y="${M.top + plotH + 18}" text-anchor="middle">${b.label ?? b.rating}</text>`
       );
     });
-
-    svgScroll.replaceChildren(svg);
+    parts.push("</svg>");
+    svgScroll.innerHTML = parts.join("");
   }
 
   return { root: section, render, destroy: () => section.remove() };

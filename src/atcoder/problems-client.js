@@ -5,7 +5,6 @@ import { isPendingVerdict } from "./parsers.js";
 const API_BASE = "https://kenkoooo.com/atcoder/atcoder-api/v3";
 const MODELS_URL = "https://kenkoooo.com/atcoder/resources/problem-models.json";
 const PROBLEMS_URL = "https://kenkoooo.com/atcoder/resources/problems.json";
-
 const USER_PREFIX = "au_user_store_v2_";
 const USER_INDEX_KEY = "au_user_store_index_v2";
 const MODELS_KEY = "au_problem_models_v2";
@@ -44,20 +43,18 @@ export const epochSecondToLocalDateKey = (s) => formatLocalDateKey(new Date(s * 
 
 export function mergeRanges(ranges) {
   if (!Array.isArray(ranges) || ranges.length === 0) return [];
-  const valid = [];
-  for (const r of ranges) {
-    if (
-      Array.isArray(r) &&
-      r.length === 2 &&
-      Number.isFinite(r[0]) &&
-      Number.isFinite(r[1]) &&
-      r[0] < r[1]
-    ) {
-      valid.push([Math.floor(r[0]), Math.floor(r[1])]);
-    }
-  }
+  const valid = ranges
+    .filter(
+      (r) =>
+        Array.isArray(r) &&
+        r.length === 2 &&
+        Number.isFinite(r[0]) &&
+        Number.isFinite(r[1]) &&
+        r[0] < r[1]
+    )
+    .map((r) => [Math.floor(r[0]), Math.floor(r[1])])
+    .sort((a, b) => a[0] - b[0]);
   if (valid.length === 0) return [];
-  valid.sort((a, b) => a[0] - b[0]);
   const out = [valid[0]];
   for (let i = 1; i < valid.length; i++) {
     const prev = out[out.length - 1];
@@ -114,9 +111,10 @@ async function defaultFetchJson(url, { signal, ifNoneMatch } = {}) {
         if (settled) return;
         settled = true;
         try {
-          chrome.runtime.sendMessage({ type: "au_abort_fetch", requestId }, () => {
-            void chrome.runtime.lastError;
-          });
+          chrome.runtime.sendMessage(
+            { type: "au_abort_fetch", requestId },
+            () => void chrome.runtime.lastError
+          );
         } catch {}
         reject(abortErr());
       };
@@ -144,8 +142,9 @@ async function defaultFetchJson(url, { signal, ifNoneMatch } = {}) {
     });
   }
   try {
-    const headers = { Accept: "application/json" };
-    if (ifNoneMatch) headers["If-None-Match"] = ifNoneMatch;
+    const headers = ifNoneMatch
+      ? { Accept: "application/json", "If-None-Match": ifNoneMatch }
+      : { Accept: "application/json" };
     const resp = await fetch(url, { method: "GET", headers, signal });
     const retryAfter = resp.headers?.get?.("Retry-After") || null;
     const etag = resp.headers?.get?.("ETag") || ifNoneMatch || null;
@@ -159,49 +158,33 @@ async function defaultFetchJson(url, { signal, ifNoneMatch } = {}) {
   }
 }
 
-function normalizeSubmission(raw, tables) {
-  if (!raw) return null;
-  if (Array.isArray(raw)) {
-    const epoch = numOr(raw[1], null);
-    if (epoch == null) return null;
-    const problemId =
-      typeof raw[2] === "number" && tables?.problems
-        ? tables.problems[raw[2]] || ""
-        : strOr(raw[2]);
-    let contestId = strOr(raw[3]);
-    if (raw[3] === 0) {
-      const idx = problemId.indexOf("_");
-      contestId = idx > 0 ? problemId.slice(0, idx) : "";
-    }
-    return {
-      id: numOr(raw[0], null),
-      epoch_second: epoch,
-      problem_id: problemId,
-      contest_id: contestId,
-      language:
-        typeof raw[4] === "number" && tables?.langs ? tables.langs[raw[4]] || "" : strOr(raw[4]),
-      point: numOr(raw[5], 0),
-      length: numOr(raw[6], 0),
-      result:
-        typeof raw[7] === "number" && tables?.results
-          ? tables.results[raw[7]] || ""
-          : strOr(raw[7]),
-      execution_time: numOr(raw[8], null),
-    };
-  }
-  if (typeof raw !== "object") return null;
-  const epoch = numOr(raw.epoch_second, null);
+function normalizeSubmission(raw, t) {
+  if (!raw || typeof raw !== "object") return null;
+  const arr = Array.isArray(raw);
+  const epoch = numOr(arr ? raw[1] : raw.epoch_second, null);
   if (epoch == null) return null;
+  const probRaw = arr ? raw[2] : raw.problem_id;
+  const problemId =
+    typeof probRaw === "number" && t?.problems ? t.problems[probRaw] || "" : strOr(probRaw);
+  let contestId = arr ? raw[3] : raw.contest_id;
+  if (contestId === 0) {
+    const idx = problemId.indexOf("_");
+    contestId = idx > 0 ? problemId.slice(0, idx) : "";
+  } else {
+    contestId = strOr(contestId);
+  }
+  const langRaw = arr ? raw[4] : raw.language;
+  const resRaw = arr ? raw[7] : raw.result;
   return {
-    id: numOr(raw.id, null),
+    id: numOr(arr ? raw[0] : raw.id, null),
     epoch_second: epoch,
-    problem_id: strOr(raw.problem_id),
-    contest_id: strOr(raw.contest_id),
-    language: strOr(raw.language),
-    point: numOr(raw.point, 0),
-    length: numOr(raw.length, 0),
-    result: strOr(raw.result),
-    execution_time: numOr(raw.execution_time, null),
+    problem_id: problemId,
+    contest_id: contestId,
+    language: typeof langRaw === "number" && t?.langs ? t.langs[langRaw] || "" : strOr(langRaw),
+    point: numOr(arr ? raw[5] : raw.point, 0),
+    length: numOr(arr ? raw[6] : raw.length, 0),
+    result: typeof resRaw === "number" && t?.results ? t.results[resRaw] || "" : strOr(resRaw),
+    execution_time: numOr(arr ? raw[8] : raw.execution_time, null),
   };
 }
 
@@ -224,15 +207,13 @@ function serializeUserStore(store) {
     }
     return idx;
   };
-
   const submissions = [];
   for (const s of store.submissionsById.values()) {
-    const contest = s.contest_id && s.problem_id.startsWith(`${s.contest_id}_`) ? 0 : s.contest_id;
     submissions.push([
       s.id,
       s.epoch_second,
       intern(s.problem_id, problems, pMap),
-      contest,
+      s.contest_id && s.problem_id.startsWith(`${s.contest_id}_`) ? 0 : s.contest_id,
       intern(s.language, langs, lMap),
       s.point,
       s.length,
@@ -253,6 +234,25 @@ function serializeUserStore(store) {
     results,
     submissions,
   };
+}
+
+function waitWithSignal(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(abortErr());
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(abortErr());
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (v) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(v);
+      },
+      (e) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(e);
+      }
+    );
+  });
 }
 
 function createApiScheduler({
@@ -283,11 +283,13 @@ function createApiScheduler({
       }
       last = res;
       if (res?.ok || !RETRYABLE.has(res?.status ?? 0) || attempt >= maxRetries) return res;
-      const delay = Math.max(
-        parseRetryAfterMs(res?.retryAfter),
-        Math.round(baseBackoffMs * 2 ** attempt * (0.85 + 0.3 * randomImpl()))
+      await sleepImpl(
+        Math.max(
+          parseRetryAfterMs(res?.retryAfter),
+          Math.round(baseBackoffMs * 2 ** attempt * (0.85 + 0.3 * randomImpl()))
+        ),
+        opts?.signal
       );
-      await sleepImpl(delay, opts?.signal);
     }
     return last;
   }
@@ -363,17 +365,21 @@ function createApiScheduler({
     });
   }
 
-  function scheduleApi(url, { priority = 1, signal } = {}) {
+  function runFlight(key, { url, priority = 1, signal, ifNoneMatch, queued }) {
     if (signal?.aborted) return Promise.reject(abortErr());
-    let entry = inFlight.get(url);
+    let entry = inFlight.get(key);
     if (!entry) {
       const controller = new AbortController();
       let resolveEntry;
       let rejectEntry;
-      const promise = new Promise((res, rej) => {
-        resolveEntry = res;
-        rejectEntry = rej;
-      });
+      const promise = queued
+        ? new Promise((res, rej) => {
+            resolveEntry = res;
+            rejectEntry = rej;
+          })
+        : fetchWithRetry(url, { signal: controller.signal, ifNoneMatch }).finally(() => {
+            if (inFlight.get(key)?.promise === promise) inFlight.delete(key);
+          });
       promise.catch(() => {});
       entry = {
         url,
@@ -383,61 +389,30 @@ function createApiScheduler({
         subscribers: 0,
         promise,
         resolve: (v) => {
-          inFlight.delete(url);
+          inFlight.delete(key);
           resolveEntry(v);
         },
         reject: (e) => {
-          inFlight.delete(url);
+          inFlight.delete(key);
           rejectEntry(e);
         },
       };
-      inFlight.set(url, entry);
-      queue.push(entry);
-      pump();
-    } else if (priority < entry.priority) {
+      inFlight.set(key, entry);
+      if (queued) {
+        queue.push(entry);
+        pump();
+      }
+    } else if (queued && priority < entry.priority) {
       entry.priority = priority;
     }
-    return joinFlight(url, entry, signal, true);
+    return joinFlight(key, entry, signal, queued);
   }
 
-  function fetchResource(url, { signal, ifNoneMatch } = {}) {
-    if (signal?.aborted) return Promise.reject(abortErr());
-    const key = `${url}|${ifNoneMatch || ""}`;
-    let entry = inFlight.get(key);
-    if (!entry) {
-      const controller = new AbortController();
-      const promise = fetchWithRetry(url, { signal: controller.signal, ifNoneMatch }).finally(
-        () => {
-          if (inFlight.get(key)?.promise === promise) inFlight.delete(key);
-        }
-      );
-      promise.catch(() => {});
-      entry = { controller, subscribers: 0, promise };
-      inFlight.set(key, entry);
-    }
-    return joinFlight(key, entry, signal, false);
-  }
-
-  return { scheduleApi, fetchResource };
-}
-
-function waitWithSignal(promise, signal) {
-  if (!signal) return promise;
-  if (signal.aborted) return Promise.reject(abortErr());
-  return new Promise((resolve, reject) => {
-    const onAbort = () => reject(abortErr());
-    signal.addEventListener("abort", onAbort, { once: true });
-    promise.then(
-      (v) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(v);
-      },
-      (e) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(e);
-      }
-    );
-  });
+  return {
+    scheduleApi: (url, opts) => runFlight(url, { url, ...opts, queued: true }),
+    fetchResource: (url, opts) =>
+      runFlight(`${url}|${opts?.ifNoneMatch || ""}`, { url, ...opts, queued: false }),
+  };
 }
 
 function extractDifficulties(raw) {
@@ -561,16 +536,14 @@ export function createProblemsClient({
       langs: Array.isArray(raw.langs) ? raw.langs : null,
       results: Array.isArray(raw.results) ? raw.results : null,
     };
-    if (Array.isArray(raw.submissions)) {
-      for (const item of raw.submissions) {
-        const sub = normalizeSubmission(item, tables);
-        if (!sub) continue;
-        const key = subKey(sub);
-        store.submissionsById.set(key, sub);
-        if (isPendingVerdict(sub.result)) store.pendingKeys.add(key);
-        addAcToIndexes(store, sub);
-        if (sub.epoch_second > store.lastEpochSecond) store.lastEpochSecond = sub.epoch_second;
-      }
+    for (const item of Array.isArray(raw.submissions) ? raw.submissions : []) {
+      const sub = normalizeSubmission(item, tables);
+      if (!sub) continue;
+      const key = subKey(sub);
+      store.submissionsById.set(key, sub);
+      if (isPendingVerdict(sub.result)) store.pendingKeys.add(key);
+      addAcToIndexes(store, sub);
+      if (sub.epoch_second > store.lastEpochSecond) store.lastEpochSecond = sub.epoch_second;
     }
     return store;
   }
@@ -620,9 +593,7 @@ export function createProblemsClient({
   };
 
   function emitUserUpdate(username, store) {
-    const listeners = userListeners.get(username.toLowerCase());
-    if (!listeners) return;
-    for (const fn of listeners) {
+    for (const fn of userListeners.get(username.toLowerCase()) || []) {
       try {
         fn(store);
       } catch {}
@@ -666,7 +637,7 @@ export function createProblemsClient({
     pendingAsyncSaves.clear();
     for (const lower of keys) {
       const store = userCache.get(lower);
-      if (!store || !store.dirty) continue;
+      if (!store?.dirty) continue;
       store.dirty = false;
       const serialized = serializeUserStore(store);
       persistChain = persistChain.then(() => userLru.writeAsync(lower, serialized));
@@ -699,7 +670,6 @@ export function createProblemsClient({
 
     const items = await kvStore.getMany(keys);
     userLru.hydrateIndex(items[USER_INDEX_KEY]);
-
     if (lower && !userCache.has(lower) && items[keyForUser(lower)]) {
       const hydrated = hydrateStore(username, items[keyForUser(lower)]);
       if (hydrated) userCache.set(lower, hydrated);
@@ -709,13 +679,12 @@ export function createProblemsClient({
       [includeTitles, PROBLEMS_KEY, "titles"],
     ]) {
       const p = enabled && !resourceCache.has(key) ? items[key] : null;
-      if (p?.[field]) {
+      if (p?.[field])
         resourceCache.set(key, {
           savedAt: numOr(p.savedAt, 0),
           etag: strOr(p.etag) || null,
           data: p[field],
         });
-      }
     }
     if (!items[MIGRATED_KEY]) {
       cleanupLegacyLocalStorage(LEGACY_PREFIXES, LEGACY_KEYS);
@@ -735,11 +704,8 @@ export function createProblemsClient({
     if (bypassTtl || store.savedAt <= 0 || nowMs - store.savedAt > ttlMs)
       return store.coveredRanges;
     const savedAtSec = Math.floor(store.savedAt / 1000);
-    if (
-      !store.coveredRanges.some(([, end]) => end >= Math.max(0, savedAtSec - CRAWL_LAG_SEC - 60))
-    ) {
+    if (!store.coveredRanges.some(([, end]) => end >= Math.max(0, savedAtSec - CRAWL_LAG_SEC - 60)))
       return store.coveredRanges;
-    }
     return mergeRanges([
       ...store.coveredRanges,
       [Math.max(0, savedAtSec - CRAWL_LAG_SEC - 1), Math.floor(nowMs / 1000) + 1],
@@ -771,8 +737,8 @@ export function createProblemsClient({
         : store.savedAt > 0
           ? Math.floor(store.savedAt / 1000)
           : 0;
-    const tailStart = base > 0 ? Math.max(0, base - CRAWL_LAG_SEC) : 0;
-    return earliestPending != null ? Math.min(tailStart, earliestPending) : tailStart;
+    const tail = base > 0 ? Math.max(0, base - CRAWL_LAG_SEC) : 0;
+    return earliestPending != null ? Math.min(tail, earliestPending) : tail;
   }
 
   function buildActivityRecord(store) {
@@ -869,7 +835,6 @@ export function createProblemsClient({
           onProgress?.(store);
           break;
         }
-
         const partialEnd = Math.min(lastEpoch, safeEnd);
         if (partialEnd > gapStart) {
           store.coveredRanges = mergeRanges([...store.coveredRanges, [gapStart, partialEnd]]);
@@ -908,9 +873,8 @@ export function createProblemsClient({
         rawEnd,
         activeTasks.map((t) => [t.start, t.end])
       );
-      for (const t of activeTasks) {
+      for (const t of activeTasks)
         if (t.end > rawStart && t.start < rawEnd && !siblings.includes(t)) siblings.push(t);
-      }
       for (const [subStart, subEnd] of unclaimed) {
         const task = { start: subStart, end: subEnd, promise: null };
         task.promise = paginateInterval(username, store, subStart, subEnd, opts).finally(() => {
@@ -928,7 +892,6 @@ export function createProblemsClient({
       if (r.hitPageCap) hitPageCap = true;
     };
     for (const task of myTasks) absorb(await task.promise);
-
     if (siblings.length > 0) {
       await Promise.all(
         siblings.map((t) =>
@@ -942,14 +905,22 @@ export function createProblemsClient({
         const safeEnd = Math.max(0, Math.floor(nowImpl() / 1000) - CRAWL_LAG_SEC);
         for (const [rawStart, rawEnd] of gaps) {
           const clamped = Math.min(rawEnd, safeEnd);
-          if (clamped <= rawStart) continue;
-          for (const [ls, le] of subtractCoveredRanges(rawStart, clamped, store.coveredRanges)) {
-            absorb(await paginateInterval(username, store, ls, le, opts));
+          if (clamped > rawStart) {
+            for (const [ls, le] of subtractCoveredRanges(rawStart, clamped, store.coveredRanges)) {
+              absorb(await paginateInterval(username, store, ls, le, opts));
+            }
           }
         }
       }
     }
     return { ok: !hadError && !hitPageCap, hadError, hitPageCap, fetchedRequests };
+  }
+
+  function finishUserSync(username, store, ok, fetchedRequests, buildRecord) {
+    invalidateDerived(store);
+    persistUserStore(username, store);
+    emitUserUpdate(username, store);
+    return { ok, record: buildRecord(store), fetchedRequests, fromCache: false };
   }
 
   async function ensureRangeLoaded(
@@ -975,7 +946,6 @@ export function createProblemsClient({
       store.allTimeSolved != null &&
       store.allTimeSolvedSavedAt > 0 &&
       nowMs - store.allTimeSolvedSavedAt <= cacheTtlMs;
-
     const gaps = forceRefresh
       ? targetEnd >= safeEnd && store.coveredRanges.length > 0
         ? mergeRanges([
@@ -990,42 +960,34 @@ export function createProblemsClient({
         );
 
     const needsAllTime = includeAllTime && !isAllTimeFresh && !store.allTimeComplete;
-    if (gaps.length === 0 && !needsAllTime) {
+    if (gaps.length === 0 && !needsAllTime)
       return { ok: true, record: buildActivityRecord(store), fetchedRequests: 0, fromCache: true };
-    }
 
     onFetchStart?.();
     let fetchedRequests = 0;
     let hadError = false;
     let hitPageCap = false;
 
-    const allTimePromise = needsAllTime
-      ? (async () => {
-          fetchedRequests += 1;
-          const res = await scheduler.scheduleApi(
-            `${API_BASE}/user/ac_rank?user=${encodeURIComponent(username)}`,
-            {
-              priority: 0,
-              signal,
+    await Promise.all([
+      needsAllTime
+        ? (async () => {
+            fetchedRequests += 1;
+            const res = await scheduler.scheduleApi(
+              `${API_BASE}/user/ac_rank?user=${encodeURIComponent(username)}`,
+              { priority: 0, signal }
+            );
+            if (res?.ok && typeof res.data?.count === "number")
+              store.allTimeSolved = res.data.count;
+            else if (res?.status === 404) store.allTimeSolved = 0;
+            else {
+              hadError = true;
+              return;
             }
-          );
-          if (res?.ok && typeof res.data?.count === "number") {
-            store.allTimeSolved = res.data.count;
             store.allTimeSolvedSavedAt = nowImpl();
             invalidateDerived(store);
             onProgress?.(buildActivityRecord(store));
-          } else if (res?.status === 404) {
-            store.allTimeSolved = 0;
-            store.allTimeSolvedSavedAt = nowImpl();
-            invalidateDerived(store);
-            onProgress?.(buildActivityRecord(store));
-          } else {
-            hadError = true;
-          }
-        })()
-      : Promise.resolve();
-
-    const rangePromise =
+          })()
+        : Promise.resolve(),
       gaps.length > 0
         ? syncIntervals(username, store, gaps, {
             priority: 1,
@@ -1037,11 +999,11 @@ export function createProblemsClient({
             if (r.hadError) hadError = true;
             if (r.hitPageCap) hitPageCap = true;
           })
-        : Promise.resolve();
+        : Promise.resolve(),
+    ]);
 
-    await Promise.all([allTimePromise, rangePromise]);
-
-    if (!hadError && !hitPageCap) {
+    const ok = !hadError && !hitPageCap;
+    if (ok) {
       if (targetEnd >= safeEnd || needsAllTime) store.savedAt = nowImpl();
       updateAllTimeComplete(store);
       if (store.allTimeComplete) {
@@ -1049,16 +1011,8 @@ export function createProblemsClient({
         store.allTimeSolved = store.solvedSet.size;
         store.allTimeSolvedSavedAt = nowImpl();
       }
-      invalidateDerived(store);
     }
-    persistUserStore(username, store);
-    emitUserUpdate(username, store);
-    return {
-      ok: !hadError && !hitPageCap,
-      record: buildActivityRecord(store),
-      fetchedRequests,
-      fromCache: false,
-    };
+    return finishUserSync(username, store, ok, fetchedRequests, buildActivityRecord);
   }
 
   async function ensureAllTimeSolvedProblemsLoaded(
@@ -1092,7 +1046,6 @@ export function createProblemsClient({
     if (!store.allTimeComplete && forceRefresh && store.coveredRanges.length > 0) {
       gaps = mergeRanges([...gaps, [computeHeadRefreshStart(store), targetEnd]]);
     }
-
     const res = await syncIntervals(username, store, gaps, {
       priority: 2,
       maxPages: maxAllTimePages,
@@ -1105,27 +1058,18 @@ export function createProblemsClient({
       ensureAcIndexes(store);
       store.allTimeSolved = store.solvedSet.size;
       store.allTimeSolvedSavedAt = store.savedAt;
-      invalidateDerived(store);
     }
-    persistUserStore(username, store);
-    emitUserUpdate(username, store);
-    return {
-      ok: res.ok,
-      record: buildSolvedProblemsRecord(store),
-      fetchedRequests: res.fetchedRequests,
-      fromCache: false,
-    };
+    return finishUserSync(username, store, res.ok, res.fetchedRequests, buildSolvedProblemsRecord);
   }
 
-  function nextOlderStart(currentOldestSec, nowSec) {
-    if (currentOldestSec === 0) return 0;
-    if (currentOldestSec == null) return Math.max(0, nowSec - LOOKBACK_STEPS_SEC[0]);
-    const elapsed = Math.max(0, nowSec - currentOldestSec);
-    for (const step of LOOKBACK_STEPS_SEC) {
+  function nextOlderStart(oldest, nowSec) {
+    if (oldest === 0) return 0;
+    if (oldest == null) return Math.max(0, nowSec - LOOKBACK_STEPS_SEC[0]);
+    const elapsed = Math.max(0, nowSec - oldest);
+    for (const step of LOOKBACK_STEPS_SEC)
       if (step > elapsed + DAY_SEC) return Math.max(0, nowSec - step);
-    }
-    const nextChunk = currentOldestSec - 730 * DAY_SEC;
-    return nextChunk <= ATCODER_LAUNCH_SEC ? 0 : nextChunk;
+    const next = oldest - 730 * DAY_SEC;
+    return next <= ATCODER_LAUNCH_SEC ? 0 : next;
   }
 
   async function stepBackwardWindows(username, store, nowSec, targetSize, { signal, onProgress }) {
@@ -1208,19 +1152,12 @@ export function createProblemsClient({
       hadError = step.hadError;
       hitPageCap = step.hitPageCap;
     }
-    if (!hadError && !hitPageCap) {
+    const ok = !hadError && !hitPageCap;
+    if (ok) {
       store.savedAt = nowImpl();
       updateAllTimeComplete(store);
-      invalidateDerived(store);
     }
-    persistUserStore(username, store);
-    emitUserUpdate(username, store);
-    return {
-      ok: !hadError && !hitPageCap,
-      record: buildUserSubmissionsRecord(store),
-      fetchedRequests,
-      fromCache: false,
-    };
+    return finishUserSync(username, store, ok, fetchedRequests, buildUserSubmissionsRecord);
   }
 
   async function loadOlderUserSubmissions(
@@ -1242,25 +1179,26 @@ export function createProblemsClient({
       store,
       Math.floor(nowImpl() / 1000),
       store.submissionsById.size + targetAdditional,
-      { signal, onProgress }
+      {
+        signal,
+        onProgress,
+      }
     );
     updateAllTimeComplete(store);
-    invalidateDerived(store);
-    persistUserStore(username, store);
-    emitUserUpdate(username, store);
-    return {
-      ok: !res.hadError && !res.hitPageCap,
-      record: buildUserSubmissionsRecord(store),
-      fetchedRequests: res.fetchedRequests,
-      fromCache: false,
-    };
+    return finishUserSync(
+      username,
+      store,
+      !res.hadError && !res.hitPageCap,
+      res.fetchedRequests,
+      buildUserSubmissionsRecord
+    );
   }
 
   function readCachedResource(cacheKey, fieldName) {
     let cached = resourceCache.get(cacheKey);
     if (!cached && !kvStore.isAsync) {
       const parsed = kvStore.getSync(cacheKey);
-      if (parsed && typeof parsed === "object" && parsed[fieldName]) {
+      if (parsed?.[fieldName]) {
         cached = {
           savedAt: numOr(parsed.savedAt, 0),
           etag: strOr(parsed.etag) || null,
@@ -1270,16 +1208,6 @@ export function createProblemsClient({
       }
     }
     return cached ? { savedAt: cached.savedAt, etag: cached.etag, [fieldName]: cached.data } : null;
-  }
-
-  function saveResource(cacheKey, fieldName, entry) {
-    resourceCache.set(cacheKey, {
-      savedAt: entry.savedAt,
-      etag: entry.etag,
-      data: entry[fieldName],
-    });
-    if (!kvStore.isAsync) kvStore.setSync(cacheKey, entry);
-    else persistChain = persistChain.then(() => kvStore.set(cacheKey, entry));
   }
 
   async function ensureResourceLoaded(
@@ -1303,27 +1231,21 @@ export function createProblemsClient({
       signal,
       ifNoneMatch: cached?.etag || undefined,
     });
-    if (resp?.ok && (resp.status === 304 || resp.notModified) && cached) {
-      saveResource(cacheKey, fieldName, {
-        savedAt: nowMs,
-        etag: resp.etag || cached.etag,
-        [fieldName]: cached[fieldName],
-      });
-      return { ok: true, [fieldName]: cached[fieldName], fromCache: true };
-    }
-    const transformed = resp?.ok ? transform(resp.data) : null;
-    if (!transformed)
+    const notModified = resp?.ok && (resp.status === 304 || resp.notModified) && cached;
+    const data = notModified ? cached[fieldName] : resp?.ok ? transform(resp.data) : null;
+    if (!data)
       return {
         ok: false,
         [fieldName]: cached ? cached[fieldName] : {},
         fromCache: Boolean(cached),
       };
-    saveResource(cacheKey, fieldName, {
-      savedAt: nowMs,
-      etag: resp.etag || null,
-      [fieldName]: transformed,
-    });
-    return { ok: true, [fieldName]: transformed, fromCache: false };
+
+    const etag = resp.etag || (notModified ? cached.etag : null);
+    const entry = { savedAt: nowMs, etag, [fieldName]: data };
+    resourceCache.set(cacheKey, { savedAt: nowMs, etag, data });
+    if (!kvStore.isAsync) kvStore.setSync(cacheKey, entry);
+    else persistChain = persistChain.then(() => kvStore.set(cacheKey, entry));
+    return { ok: true, [fieldName]: data, fromCache: Boolean(notModified) };
   }
 
   return {
