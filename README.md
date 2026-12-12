@@ -34,7 +34,7 @@ Visualize solved problems by AtCoder difficulty tier right on the profile page.
 
 ## Build and Install
 
-Requires Node.js 18+. Firefox users can skip the build and install the signed release (see [Firefox](#firefox-version-140-or-newer) below).
+Requires Node.js 18+.
 
 ```bash
 npm install
@@ -51,13 +51,9 @@ npm run build
 
 ### Firefox (version 140 or newer)
 
-**Install (recommended, permanent):**
+Profile analytics send the viewed AtCoder handle to the AtCoder Problems API at `kenkoooo.com` to retrieve submissions and rankings. This reveals which profile you visited. Firefox asks for browsing activity and website content permissions for these requests.
 
-1. Download `atcoder-plus-firefox-x.y.z.xpi` from the [latest release](https://github.com/DiegoDias007/atcoder-plus/releases/latest).
-2. Drag the file into a Firefox window (or open `about:addons` -> gear icon -> **Install Add-on From File...**) and click **Add**.
-3. Visit any AtCoder standings, tasks, or user profile page. To see upsolved rows on finished contests, enable **Favorites Only** (`Customize` -> `Show favs only`).
-
-The `.xpi` is signed by Mozilla, so it stays installed after restarting Firefox. No developer mode is needed.
+Remove any earlier build with a different add-on ID before loading this one so both copies do not run on the same pages.
 
 **Temporary local load (development):**
 
@@ -84,11 +80,11 @@ npm run format         # Auto-format files with Biome
 
 ### Releasing a signed Firefox build
 
-Firefox only installs permanently add-ons signed by Mozilla. To publish a new version:
+Firefox requires a Mozilla signature for permanent installation.
 
-1. Bump `version` in `manifest.json`. Each version can be signed only once.
+1. For updates, increase `version` in `manifest.json`.
 2. Run `npm run pack:firefox` (Node.js 18+) to generate `atcoder-plus-firefox.zip`.
-3. On [addons.mozilla.org/developers](https://addons.mozilla.org/developers/), submit a new version of **AtCoder Plus** choosing **On your own** (unlisted). Because the build is bundled and minified, also upload the source code (a zip of the repository) when asked.
+3. On [addons.mozilla.org/developers](https://addons.mozilla.org/developers/), submit the ZIP as a new add-on with **On your own** (unlisted) distribution. For updates, upload a new version under the existing add-on. Because the build is bundled and minified, also upload the source code (a zip of the repository) when asked.
 4. After it is approved, download the signed `.xpi` from **Manage Status & Versions**, rename it to `atcoder-plus-firefox-x.y.z.xpi`, and attach it to a new GitHub Release (`vx.y.z`).
 
 Keep the Firefox add-on ID in `scripts/manifest.mjs` stable across releases. Firefox treats a different ID as a separate extension.
