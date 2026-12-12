@@ -22,7 +22,7 @@ export function createFirefoxManifest(chromeManifest) {
       id: FIREFOX_GECKO_ID,
       strict_min_version: FIREFOX_MIN_VERSION,
       data_collection_permissions: {
-        required: ["none"],
+        required: ["browsingActivity", "websiteContent"],
       },
     },
   };

@@ -31,7 +31,7 @@ test("createFirefoxManifest converts Chrome MV3 manifest to Firefox MV3 without 
     FIREFOX_MIN_VERSION
   );
   assert.deepEqual(firefoxManifest.browser_specific_settings?.gecko?.data_collection_permissions, {
-    required: ["none"],
+    required: ["browsingActivity", "websiteContent"],
   });
   assert.deepEqual(firefoxManifest.permissions, chromeManifest.permissions);
   assert.deepEqual(firefoxManifest.host_permissions, chromeManifest.host_permissions);
