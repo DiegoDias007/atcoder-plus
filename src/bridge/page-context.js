@@ -49,8 +49,14 @@ export function createPageContext(contestId, { readyTimeoutMs = 400 } = {}) {
     window.postMessage({ source: CONTENT_SOURCE, type: "REQUEST_CONTEXT" }, window.location.origin);
   };
 
+  function isSameWindowSource(source) {
+    return (
+      source === window || (Boolean(window.wrappedJSObject) && source === window.wrappedJSObject)
+    );
+  }
+
   function handleMessage(event) {
-    if (event.source !== window || event.origin !== window.location.origin) return;
+    if (!isSameWindowSource(event.source) || event.origin !== window.location.origin) return;
     const data = event.data;
     if (!data || data.source !== BRIDGE_SOURCE || data.type !== "CONTEXT") return;
     const payload = data.payload || {};

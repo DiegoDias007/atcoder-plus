@@ -141,6 +141,44 @@ async function defaultFetchJson(url, { signal, ifNoneMatch } = {}) {
       }
     });
   }
+  const browserRuntime = globalThis.browser?.runtime;
+  if (browserRuntime?.sendMessage) {
+    const requestId = `req_${nextBridgeSeq++}_${Date.now()}`;
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        try {
+          Promise.resolve(browserRuntime.sendMessage({ type: "au_abort_fetch", requestId })).catch(
+            () => {}
+          );
+        } catch {}
+        reject(abortErr());
+      };
+      signal?.addEventListener?.("abort", onAbort, { once: true });
+      Promise.resolve()
+        .then(() =>
+          browserRuntime.sendMessage({ type: "au_fetch_json", url, requestId, ifNoneMatch })
+        )
+        .then(
+          (resp) => {
+            signal?.removeEventListener?.("abort", onAbort);
+            if (settled) return;
+            settled = true;
+            if (!resp) return resolve({ ok: false, status: 0, retryAfter: null, data: null });
+            if (resp.aborted) return reject(abortErr());
+            resolve(resp);
+          },
+          () => {
+            signal?.removeEventListener?.("abort", onAbort);
+            if (settled) return;
+            settled = true;
+            resolve({ ok: false, status: 0, retryAfter: null, data: null });
+          }
+        );
+    });
+  }
   try {
     const headers = ifNoneMatch
       ? { Accept: "application/json", "If-None-Match": ifNoneMatch }

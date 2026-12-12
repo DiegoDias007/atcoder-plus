@@ -193,6 +193,13 @@ export function createBackgroundHandler({ fetchImpl = (...args) => fetch(...args
   };
 }
 
-if (typeof chrome !== "undefined" && chrome?.runtime?.onMessage) {
-  chrome.runtime.onMessage.addListener(createBackgroundHandler());
+const extensionRuntime =
+  typeof chrome !== "undefined" && chrome?.runtime?.onMessage
+    ? chrome.runtime
+    : globalThis.browser?.runtime?.onMessage
+      ? globalThis.browser.runtime
+      : null;
+
+if (extensionRuntime) {
+  extensionRuntime.onMessage.addListener(createBackgroundHandler());
 }

@@ -1,6 +1,6 @@
 # AtCoder Plus
 
-A Chrome extension that brings Codeforces-style standings, task verdicts, and profile analytics to AtCoder.
+A Chrome and Firefox extension that brings Codeforces-style standings, task verdicts, and profile analytics to AtCoder.
 
 ### Solved Count & Continuous Upsolved Rows
 
@@ -32,26 +32,62 @@ Visualize solved problems by AtCoder difficulty tier right on the profile page.
 
 ![AtCoder Plus Profile Problem Ratings Chart](docs/images/problem-ratings.png)
 
-## Build and Install (Chrome)
+## Build and Install
+
+Requires Node.js 18+.
 
 ```bash
 npm install
 npm run build
 ```
 
+`npm run build` generates both browser builds: `dist/` (Chrome) and `dist-firefox/` (Firefox). You can also build individually with `npm run build:chrome` or `npm run build:firefox`.
+
+### Chrome
+
 1. Open `chrome://extensions` in Chrome and enable **Developer mode** (top-right).
 2. Click **Load unpacked** and select the generated `dist/` folder.
 3. Visit any AtCoder standings, tasks, or user profile page. To see upsolved rows on finished contests, enable **Favorites Only** (`Customize` -> `Show favs only`).
 
+### Firefox (version 140 or newer)
+
+Profile analytics send the viewed AtCoder handle to the AtCoder Problems API at `kenkoooo.com` to retrieve submissions and rankings. This reveals which profile you visited. Firefox asks for browsing activity and website content permissions for these requests.
+
+Remove any earlier build with a different add-on ID before loading this one so both copies do not run on the same pages.
+
+**Temporary local load (development):**
+
+1. Open `about:debugging#/runtime/this-firefox` in Firefox.
+2. Click **Load Temporary Add-on...** and select `dist-firefox/manifest.json`.
+3. Open `about:addons`, click **AtCoder Plus** -> **Permissions**, and make sure access for `https://atcoder.jp/*` and `https://kenkoooo.com/*` is enabled.
+4. Visit any AtCoder standings, tasks, or user profile page.
+
+The temporary add-on is removed when Firefox restarts.
+
 ## Development
 
 ```bash
-npm run watch      # Rebuild dist/ on file changes
-npm test           # Run unit tests
-npm run benchmark  # Run simulated standings fetch benchmark
-npm run check      # Run Biome linter and formatter checks
-npm run format     # Auto-format files with Biome
+npm run build:chrome   # Build only Chrome (dist/)
+npm run build:firefox  # Build only Firefox (dist-firefox/)
+npm run pack:firefox   # Build and pack dist-firefox/ into atcoder-plus-firefox.zip
+npm run watch          # Rebuild dist/ and dist-firefox/ on file changes
+npm run watch:firefox  # Rebuild only dist-firefox/ on file changes
+npm test               # Run unit tests
+npm run benchmark      # Run simulated standings fetch benchmark
+npm run check          # Run Biome linter and formatter checks
+npm run format         # Auto-format files with Biome
 ```
+
+### Releasing a signed Firefox build
+
+Firefox requires a Mozilla signature for permanent installation.
+
+1. For updates, increase `version` in `manifest.json`.
+2. Run `npm run pack:firefox` (Node.js 18+) to generate `atcoder-plus-firefox.zip`.
+3. On [addons.mozilla.org/developers](https://addons.mozilla.org/developers/), submit the ZIP as a new add-on with **On your own** (unlisted) distribution. For updates, upload a new version under the existing add-on. Because the build is bundled and minified, also upload the source code (a zip of the repository) when asked.
+4. After it is approved, download the signed `.xpi` from **Manage Status & Versions**, rename it to `atcoder-plus-firefox-x.y.z.xpi`, and attach it to a new GitHub Release (`vx.y.z`).
+
+Keep the Firefox add-on ID in `scripts/manifest.mjs` stable across releases. Firefox treats a different ID as a separate extension.
 
 ## Feature Details
 
@@ -65,8 +101,14 @@ npm run format     # Auto-format files with Biome
 ## Project Structure
 
 ```text
+scripts/
+├── build.mjs                       # esbuild bundling for Chrome (dist/) and Firefox (dist-firefox/)
+├── manifest.mjs                    # Chrome -> Firefox manifest conversion (gecko ID, background scripts)
+├── pack-firefox.mjs                # Packs dist-firefox/ into a zip for addons.mozilla.org
+└── benchmark.mjs                   # Simulated standings fetch benchmark
+
 src/
-├── background.js                   # MV3 service worker with payload projection, ETag 304 cache, and dedup
+├── background.js                   # MV3 background (Chrome service worker / Firefox event page) with payload projection, ETag 304 cache, and dedup
 ├── entries/
 │   ├── standings.js                # Standings route entry point
 │   ├── tasks.js                    # Contest tasks route entry point
@@ -76,9 +118,10 @@ src/
 │   ├── tasks.css                   # Tasks feature CSS bundle
 │   └── profile.css                 # Profile feature CSS bundle
 ├── shared/
-│   └── dom.js                      # Shared DOM, SVG, and tooltip helpers
+│   ├── dom.js                      # Shared DOM, SVG, and tooltip helpers
+│   └── verdict-badge.js            # Reusable verdict badge and hover tooltip (JS + CSS)
 ├── storage/
-│   ├── kv-store.js                 # chrome.storage.local / localStorage KV adapter
+│   ├── kv-store.js                 # chrome.storage.local / browser.storage.local / localStorage KV adapter
 │   └── lru.js                      # Bounded LRU persistence helper
 ├── bridge/
 │   ├── page-bridge.js              # MAIN-world bridge reading AtCoder globals
@@ -105,4 +148,4 @@ src/
 - Fetches out-of-contest submissions from `/contests/<contest_id>/submissions?f.User=<handle>` using a paced AIMD adaptive concurrency pool (default 3 workers with 250ms minimum launch spacing, halving concurrency down to 1 with jittered exponential backoff up to 3 retries on HTTP 429 and ignoring pre-429 in-flight responses during recovery), prioritizing the logged-in user and recently active upsolvers first, and using per-user submission ID watermarks to stop pagination early during refreshes (falling back to a full pass if any cached verdict is `WJ`/`WR`).
 - Filters strictly to submissions after `endTime`, computes per-task upsolve scores and wrong-attempt counts (excluding `CE`, `WJ`, and `WR`, and counting score penalties only on accepted tasks to match AtCoder standings), and defers uncached non-participant `/users/<handle>` profile hydration (cached 24 hours in `localStorage`) until submission fetches finish and the standings table is harvested.
 - On `/contests/<contest_id>/tasks`, paints cached task statuses immediately from `sessionStorage` and revalidates in the background via `/contests/<contest_id>/submissions/me` (stopping pagination early once all tasks are accepted).
-- On `/users/<handle>`, loads activity, problem ratings (lazy-loaded near the viewport via `IntersectionObserver`), and submissions from the AtCoder Problems API v3 (`kenkoooo.com`) through the MV3 background service worker with pre-IPC payload projection, `ETag`/`304` conditional caching, and cross-tab request deduplication, caching string-table compacted user data in `chrome.storage.local` with a 12-hour freshness TTL and incremental delta refreshes.
+- On `/users/<handle>`, loads activity, problem ratings (lazy-loaded near the viewport via `IntersectionObserver`), and submissions from the AtCoder Problems API v3 (`kenkoooo.com`) through the MV3 background script (service worker on Chrome, event page on Firefox) with pre-IPC payload projection, `ETag`/`304` conditional caching, and cross-tab request deduplication, caching string-table compacted user data in extension storage (`storage.local`) with a 12-hour freshness TTL and incremental delta refreshes.

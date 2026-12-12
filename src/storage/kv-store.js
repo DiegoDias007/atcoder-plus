@@ -1,19 +1,66 @@
 export function createKvStore({ chromeStorage = undefined, localStorageImpl = undefined } = {}) {
+  const hasChromeStorage = typeof chrome !== "undefined" && Boolean(chrome?.storage?.local);
+  const browserStorage =
+    chromeStorage === undefined &&
+    localStorageImpl === undefined &&
+    !hasChromeStorage &&
+    globalThis.browser?.storage?.local
+      ? globalThis.browser.storage.local
+      : null;
+
   const cs =
     chromeStorage !== undefined
       ? chromeStorage
       : localStorageImpl !== undefined
         ? null
-        : typeof chrome !== "undefined" && chrome?.storage?.local
+        : hasChromeStorage
           ? chrome.storage.local
           : null;
 
   const ls =
     localStorageImpl !== undefined
       ? localStorageImpl
-      : !cs && typeof localStorage !== "undefined"
+      : !cs && !browserStorage && typeof localStorage !== "undefined"
         ? localStorage
         : null;
+
+  if (browserStorage) {
+    const getMany = async (keys) => {
+      if (!Array.isArray(keys) || keys.length === 0) return {};
+      try {
+        const items = await browserStorage.get(keys);
+        return items && typeof items === "object" ? items : {};
+      } catch {
+        return {};
+      }
+    };
+    return {
+      isAsync: true,
+      getMany,
+      async get(key) {
+        const items = await getMany([key]);
+        return Object.prototype.hasOwnProperty.call(items, key) ? items[key] : null;
+      },
+      async set(key, value) {
+        try {
+          await browserStorage.set({ [key]: value });
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      async remove(keys) {
+        const list = Array.isArray(keys) ? keys : [keys];
+        if (list.length === 0) return;
+        try {
+          await browserStorage.remove(list);
+        } catch {}
+      },
+      getSync: () => null,
+      setSync: () => false,
+      removeSync: () => {},
+    };
+  }
 
   if (cs) {
     const getMany = (keys) => {
