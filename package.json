@@ -1,12 +1,16 @@
 {
   "name": "atcoder-plus",
   "version": "1.0.0",
-  "description": "Quality-of-life Chrome extension for AtCoder standings, including a Solved column and Codeforces-style continuous upsolved friends rows.",
+  "description": "Quality-of-life Chrome and Firefox extension for AtCoder standings, task verdicts, and profile analytics.",
   "type": "module",
   "private": true,
   "scripts": {
     "build": "node scripts/build.mjs",
+    "build:chrome": "node scripts/build.mjs --target=chrome",
+    "build:firefox": "node scripts/build.mjs --target=firefox",
+    "pack:firefox": "node scripts/pack-firefox.mjs",
     "watch": "node scripts/build.mjs --watch",
+    "watch:firefox": "node scripts/build.mjs --target=firefox --watch",
     "test": "node --test tests/*.test.mjs",
     "benchmark": "node scripts/benchmark.mjs",
     "lint": "biome lint .",
