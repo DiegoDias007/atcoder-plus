@@ -51,6 +51,7 @@ async function syncTargetOutputs() {
       );
     }
 
+    await copyFile(path.join(rootDir, "src", "icon.svg"), path.join(firefoxDistDir, "icon.svg"));
     const firefoxManifest = createFirefoxManifest(chromeManifest);
     await writeFile(
       path.join(firefoxDistDir, "manifest.json"),

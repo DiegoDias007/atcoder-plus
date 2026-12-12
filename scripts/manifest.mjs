@@ -3,6 +3,7 @@ export const FIREFOX_MIN_VERSION = "140.0";
 
 export function createFirefoxManifest(chromeManifest) {
   const manifest = structuredClone(chromeManifest);
+  manifest.icons = { 48: "icon.svg", 96: "icon.svg" };
 
   if (manifest.background?.service_worker) {
     const serviceWorker = manifest.background.service_worker;
