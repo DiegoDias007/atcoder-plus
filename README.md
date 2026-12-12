@@ -91,7 +91,7 @@ Firefox only installs permanently add-ons signed by Mozilla. To publish a new ve
 3. On [addons.mozilla.org/developers](https://addons.mozilla.org/developers/), submit a new version of **AtCoder Plus** choosing **On your own** (unlisted). Because the build is bundled and minified, also upload the source code (a zip of the repository) when asked.
 4. After it is approved, download the signed `.xpi` from **Manage Status & Versions**, rename it to `atcoder-plus-firefox-x.y.z.xpi`, and attach it to a new GitHub Release (`vx.y.z`).
 
-The Firefox add-on ID (`atcoder-plus@diegodias007.github.io`) is defined in `scripts/manifest.mjs`. Keep it unchanged so new versions update the same add-on. The `FIREFOX_ADDON_ID` environment variable overrides it for local testing only.
+Keep the Firefox add-on ID in `scripts/manifest.mjs` stable across releases. Firefox treats a different ID as a separate extension.
 
 ## Feature Details
 

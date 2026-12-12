@@ -51,9 +51,7 @@ async function syncTargetOutputs() {
       );
     }
 
-    const firefoxManifest = createFirefoxManifest(chromeManifest, {
-      addonId: process.env.FIREFOX_ADDON_ID || undefined,
-    });
+    const firefoxManifest = createFirefoxManifest(chromeManifest);
     await writeFile(
       path.join(firefoxDistDir, "manifest.json"),
       `${JSON.stringify(firefoxManifest, null, 2)}\n`,
