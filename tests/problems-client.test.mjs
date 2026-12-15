@@ -603,3 +603,270 @@ test("problems client coalesces storage writes, compacts string tables, and hand
   assert.equal(m2.fromCache, true);
   assert.equal(m2.difficulties.abc400_a, 100);
 });
+
+test("heatmap and problem ratings recover backfilled submissions after a multi-day crawler stall", async () => {
+  const storage = createMemoryStorage();
+  const dec10 = Date.UTC(2026, 11, 10, 12, 0, 0) / 1000;
+  const dec12 = Date.UTC(2026, 11, 12, 12, 0, 0) / 1000;
+  const dec15 = Date.UTC(2026, 11, 15, 18, 0, 0) / 1000;
+  const dec16 = Date.UTC(2026, 11, 16, 18, 0, 0) / 1000;
+  const yearStart = Date.UTC(2025, 11, 15, 0, 0, 0) / 1000;
+
+  let nowMs = dec15 * 1000;
+  let serverSubs = [{ id: 1, epoch_second: dec10, problem_id: "abc487_a", result: "AC" }];
+
+  const client = createProblemsClient({
+    localStorageImpl: storage,
+    nowImpl: () => nowMs,
+    sleepImpl: async () => {},
+    toDateKey: utcDateKey,
+    pageDelayMs: 0,
+    fetchJsonImpl: async (url) => {
+      if (url.includes("/user/ac_rank")) {
+        return { ok: true, status: 200, data: { count: serverSubs.length, rank: 100 } };
+      }
+      const fromSec = Number(new URL(url).searchParams.get("from_second"));
+      return {
+        ok: true,
+        status: 200,
+        data: serverSubs.filter((s) => s.epoch_second >= fromSec),
+      };
+    },
+  });
+
+  await client.ensureRangeLoaded("alice", { startSec: yearStart, endSec: dec15 + 1 });
+  await client.ensureRangeLoaded("bob", { startSec: yearStart, endSec: dec15 + 1 });
+
+  nowMs = dec16 * 1000;
+  serverSubs = [
+    { id: 1, epoch_second: dec10, problem_id: "abc487_a", result: "AC" },
+    { id: 2, epoch_second: dec12, problem_id: "abc488_a", result: "AC" },
+    { id: 3, epoch_second: dec16 - 300, problem_id: "abc489_a", result: "AC" },
+  ];
+
+  const heatmap = await client.ensureRangeLoaded("alice", {
+    startSec: yearStart,
+    endSec: dec16 + 1,
+  });
+  assert.equal(heatmap.ok, true);
+  assert.deepEqual(heatmap.record.dailyProblems["2026-12-12"], ["abc488_a"]);
+  assert.deepEqual(heatmap.record.dailyProblems["2026-12-16"], ["abc489_a"]);
+
+  const subs = await client.ensureRecentUserSubmissionsLoaded("alice", { minCount: 25 });
+  assert.deepEqual(
+    subs.record.submissions.map((s) => s.problem_id),
+    ["abc489_a", "abc488_a", "abc487_a"]
+  );
+
+  const ratings = await client.ensureAllTimeSolvedProblemsLoaded("bob");
+  assert.equal(ratings.ok, true);
+  assert.deepEqual(ratings.record.problemIds.sort(), ["abc487_a", "abc488_a", "abc489_a"]);
+});
+
+test("0-submission user recovers backfilled submissions dated before prior savedAt", async () => {
+  const storage = createMemoryStorage();
+  const dec12 = Date.UTC(2026, 11, 12, 12, 0, 0) / 1000;
+  const dec15 = Date.UTC(2026, 11, 15, 18, 0, 0) / 1000;
+  const dec16 = Date.UTC(2026, 11, 16, 18, 0, 0) / 1000;
+
+  let nowMs = dec15 * 1000;
+  let serverSubs = [];
+
+  const client = createProblemsClient({
+    localStorageImpl: storage,
+    nowImpl: () => nowMs,
+    sleepImpl: async () => {},
+    toDateKey: utcDateKey,
+    pageDelayMs: 0,
+    fetchJsonImpl: async (url) => {
+      const fromSec = Number(new URL(url).searchParams.get("from_second"));
+      return {
+        ok: true,
+        status: 200,
+        data: serverSubs.filter((s) => s.epoch_second >= fromSec),
+      };
+    },
+  });
+
+  const initial = await client.ensureRecentUserSubmissionsLoaded("newbie", { minCount: 25 });
+  assert.equal(initial.record.submissions.length, 0);
+
+  nowMs = dec16 * 1000;
+  serverSubs = [{ id: 10, epoch_second: dec12, problem_id: "abc488_a", result: "AC" }];
+
+  const recovered = await client.ensureRecentUserSubmissionsLoaded("newbie", { minCount: 25 });
+  assert.equal(recovered.ok, true);
+  assert.deepEqual(
+    recovered.record.submissions.map((s) => s.problem_id),
+    ["abc488_a"]
+  );
+});
+
+test("inactive veteran submissions refresh clamps to currentOldest instead of scanning from epoch 0", async () => {
+  const storage = createMemoryStorage();
+  const dec15 = Date.UTC(2026, 11, 15, 18, 0, 0) / 1000;
+  const yearStart = Date.UTC(2025, 11, 15, 0, 0, 0) / 1000;
+  const y2020 = Date.UTC(2020, 0, 1, 0, 0, 0) / 1000;
+  const requestedFrom = [];
+
+  const oldSubs = Array.from({ length: 600 }, (_, i) => ({
+    id: 1 + i,
+    epoch_second: y2020 + i * 60,
+    problem_id: `abc150_${i}`,
+    result: "AC",
+  }));
+
+  let nowMs = dec15 * 1000;
+  const client = createProblemsClient({
+    localStorageImpl: storage,
+    nowImpl: () => nowMs,
+    sleepImpl: async () => {},
+    toDateKey: utcDateKey,
+    pageDelayMs: 0,
+    maxPagesPerGap: 1,
+    fetchJsonImpl: async (url) => {
+      if (url.includes("/user/ac_rank")) {
+        return { ok: true, status: 200, data: { count: oldSubs.length, rank: 100 } };
+      }
+      const fromSec = Number(new URL(url).searchParams.get("from_second"));
+      requestedFrom.push(fromSec);
+      return {
+        ok: true,
+        status: 200,
+        data: oldSubs.filter((s) => s.epoch_second >= fromSec).slice(0, 500),
+      };
+    },
+  });
+
+  await client.ensureRangeLoaded("veteran", { startSec: yearStart, endSec: dec15 + 1 });
+  nowMs += 15 * 60 * 1000;
+  await client.ensureRecentUserSubmissionsLoaded("veteran", { minCount: 25 });
+
+  assert.equal(requestedFrom[1], yearStart);
+});
+
+test("aborted concurrent head refresh still lets sibling caller recover backfilled stall window", async () => {
+  const storage = createMemoryStorage();
+  const dec10 = Date.UTC(2026, 11, 10, 12, 0, 0) / 1000;
+  const dec12 = Date.UTC(2026, 11, 12, 12, 0, 0) / 1000;
+  const dec15 = Date.UTC(2026, 11, 15, 18, 0, 0) / 1000;
+  const dec16 = Date.UTC(2026, 11, 16, 18, 0, 0) / 1000;
+  const yearStart = Date.UTC(2025, 11, 15, 0, 0, 0) / 1000;
+
+  let nowMs = dec15 * 1000;
+  let serverSubs = [{ id: 1, epoch_second: dec10, problem_id: "abc487_a", result: "AC" }];
+  const abortPrimary = new AbortController();
+  let abortFirstDec16Head = false;
+
+  const client = createProblemsClient({
+    localStorageImpl: storage,
+    nowImpl: () => nowMs,
+    sleepImpl: async () => {},
+    toDateKey: utcDateKey,
+    pageDelayMs: 0,
+    fetchJsonImpl: async (url, { signal } = {}) => {
+      if (url.includes("/user/ac_rank")) {
+        return { ok: true, status: 200, data: { count: serverSubs.length, rank: 100 } };
+      }
+      const fromSec = Number(new URL(url).searchParams.get("from_second"));
+      if (abortFirstDec16Head && fromSec === dec10 - 600) {
+        abortFirstDec16Head = false;
+        await Promise.resolve();
+        abortPrimary.abort();
+        if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      }
+      return {
+        ok: true,
+        status: 200,
+        data: serverSubs.filter((s) => s.epoch_second >= fromSec),
+      };
+    },
+  });
+
+  await client.ensureRangeLoaded("alice", { startSec: yearStart, endSec: dec15 + 1 });
+
+  nowMs = dec16 * 1000;
+  serverSubs = [
+    { id: 1, epoch_second: dec10, problem_id: "abc487_a", result: "AC" },
+    { id: 2, epoch_second: dec12, problem_id: "abc488_a", result: "AC" },
+  ];
+  abortFirstDec16Head = true;
+
+  const primaryPromise = client
+    .ensureRangeLoaded("alice", {
+      startSec: yearStart,
+      endSec: dec16 + 1,
+      includeAllTime: false,
+      signal: abortPrimary.signal,
+    })
+    .catch(() => null);
+  const siblingPromise = client.ensureRecentUserSubmissionsLoaded("alice", { minCount: 1 });
+  const [, sibling] = await Promise.all([primaryPromise, siblingPromise]);
+
+  assert.equal(sibling.ok, true);
+  assert.deepEqual(
+    sibling.record.submissions.map((s) => s.problem_id),
+    ["abc488_a", "abc487_a"]
+  );
+});
+
+test("loading an older heatmap year with stale ac_rank does not mark recent submissions fresh", async () => {
+  const storage = createMemoryStorage();
+  const y2024Start = Date.UTC(2024, 0, 1, 0, 0, 0) / 1000;
+  const dec10 = Date.UTC(2026, 11, 10, 12, 0, 0) / 1000;
+  const dec12 = Date.UTC(2026, 11, 12, 12, 0, 0) / 1000;
+  const dec15 = Date.UTC(2026, 11, 15, 18, 0, 0) / 1000;
+  const yearStart = Date.UTC(2025, 11, 10, 0, 0, 0) / 1000;
+
+  let nowMs = dec10 * 1000 + 3600 * 1000;
+  const subs2024 = Array.from({ length: 500 }, (_, i) => ({
+    id: 1 + i,
+    epoch_second: y2024Start + i * 60_000,
+    problem_id: `abc350_${i}`,
+    result: "AC",
+  }));
+  let serverSubs = [
+    ...subs2024,
+    { id: 600, epoch_second: dec10, problem_id: "abc487_a", result: "AC" },
+  ];
+
+  const client = createProblemsClient({
+    localStorageImpl: storage,
+    nowImpl: () => nowMs,
+    sleepImpl: async () => {},
+    toDateKey: utcDateKey,
+    pageDelayMs: 0,
+    fetchJsonImpl: async (url) => {
+      if (url.includes("/user/ac_rank")) {
+        return { ok: true, status: 200, data: { count: serverSubs.length, rank: 100 } };
+      }
+      const fromSec = Number(new URL(url).searchParams.get("from_second"));
+      return {
+        ok: true,
+        status: 200,
+        data: serverSubs.filter((s) => s.epoch_second >= fromSec).slice(0, 500),
+      };
+    },
+  });
+
+  await client.ensureRangeLoaded("alice", {
+    startSec: yearStart,
+    endSec: Math.floor(nowMs / 1000) + 1,
+  });
+
+  nowMs = dec15 * 1000;
+  serverSubs = [
+    ...serverSubs,
+    { id: 601, epoch_second: dec12, problem_id: "abc488_a", result: "AC" },
+  ];
+  await client.ensureRangeLoaded("alice", {
+    startSec: Date.UTC(2023, 11, 31, 0, 0, 0) / 1000,
+    endSec: Date.UTC(2025, 0, 2, 0, 0, 0) / 1000,
+    includeAllTime: true,
+  });
+
+  const subs = await client.ensureRecentUserSubmissionsLoaded("alice", { minCount: 2 });
+  assert.equal(subs.fromCache, false);
+  assert.equal(subs.record.submissions[0].problem_id, "abc488_a");
+  assert.equal(subs.record.submissions[1].problem_id, "abc487_a");
+});
