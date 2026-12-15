@@ -769,13 +769,7 @@ export function createProblemsClient({
       if (sub && (earliestPending == null || sub.epoch_second < earliestPending))
         earliestPending = sub.epoch_second;
     }
-    const base =
-      store.lastEpochSecond > 0
-        ? store.lastEpochSecond
-        : store.savedAt > 0
-          ? Math.floor(store.savedAt / 1000)
-          : 0;
-    const tail = base > 0 ? Math.max(0, base - CRAWL_LAG_SEC) : 0;
+    const tail = store.lastEpochSecond > 0 ? Math.max(0, store.lastEpochSecond - CRAWL_LAG_SEC) : 0;
     return earliestPending != null ? Math.min(tail, earliestPending) : tail;
   }
 
@@ -914,11 +908,16 @@ export function createProblemsClient({
       for (const t of activeTasks)
         if (t.end > rawStart && t.start < rawEnd && !siblings.includes(t)) siblings.push(t);
       for (const [subStart, subEnd] of unclaimed) {
-        const task = { start: subStart, end: subEnd, promise: null };
-        task.promise = paginateInterval(username, store, subStart, subEnd, opts).finally(() => {
-          const idx = activeTasks.indexOf(task);
-          if (idx !== -1) activeTasks.splice(idx, 1);
-        });
+        const task = { start: subStart, end: subEnd, ok: false, promise: null };
+        task.promise = paginateInterval(username, store, subStart, subEnd, opts)
+          .then((r) => {
+            task.ok = r.ok;
+            return r;
+          })
+          .finally(() => {
+            const idx = activeTasks.indexOf(task);
+            if (idx !== -1) activeTasks.splice(idx, 1);
+          });
         activeTasks.push(task);
         myTasks.push(task);
       }
@@ -940,13 +939,21 @@ export function createProblemsClient({
         )
       );
       if (!opts.signal?.aborted && !hadError) {
-        const safeEnd = Math.max(0, Math.floor(nowImpl() / 1000) - CRAWL_LAG_SEC);
+        const failedOverlaps = [];
         for (const [rawStart, rawEnd] of gaps) {
-          const clamped = Math.min(rawEnd, safeEnd);
-          if (clamped > rawStart) {
-            for (const [ls, le] of subtractCoveredRanges(rawStart, clamped, store.coveredRanges)) {
-              absorb(await paginateInterval(username, store, ls, le, opts));
-            }
+          for (const t of siblings) {
+            if (t.ok) continue;
+            const os = Math.max(rawStart, t.start);
+            const oe = Math.min(rawEnd, t.end);
+            if (oe > os) failedOverlaps.push([os, oe]);
+          }
+        }
+        const coveredBySuccess = [...myTasks, ...siblings]
+          .filter((t) => t.ok)
+          .map((t) => [t.start, t.end]);
+        for (const [rs, re] of mergeRanges(failedOverlaps)) {
+          for (const [ls, le] of subtractCoveredRanges(rs, re, coveredBySuccess)) {
+            absorb(await paginateInterval(username, store, ls, le, opts));
           }
         }
       }
@@ -979,23 +986,29 @@ export function createProblemsClient({
     const targetEnd = Math.max(targetStart, Math.floor(endSec));
     const store = getUserStore(username, true);
 
+    const isHeadTarget = targetEnd >= safeEnd;
+    const isHeadStale = store.savedAt <= 0 || nowMs - store.savedAt > cacheTtlMs;
     const isAllTimeFresh =
       !forceRefresh &&
       store.allTimeSolved != null &&
       store.allTimeSolvedSavedAt > 0 &&
       nowMs - store.allTimeSolvedSavedAt <= cacheTtlMs;
-    const gaps = forceRefresh
-      ? targetEnd >= safeEnd && store.coveredRanges.length > 0
-        ? mergeRanges([
-            ...subtractCoveredRanges(targetStart, targetEnd, store.coveredRanges),
-            [Math.max(targetStart, computeHeadRefreshStart(store)), targetEnd],
-          ])
-        : [[targetStart, targetEnd]]
-      : subtractCoveredRanges(
-          targetStart,
-          targetEnd,
-          getEffectiveCoverage(store, nowMs, cacheTtlMs, false)
-        );
+    let gaps = subtractCoveredRanges(
+      targetStart,
+      targetEnd,
+      forceRefresh
+        ? isHeadTarget
+          ? store.coveredRanges
+          : []
+        : getEffectiveCoverage(store, nowMs, cacheTtlMs, false)
+    );
+    if (isHeadTarget && (forceRefresh || isHeadStale)) {
+      gaps = mergeRanges([
+        ...gaps,
+        [Math.max(targetStart, computeHeadRefreshStart(store)), targetEnd],
+      ]);
+    }
+    const refreshedHead = isHeadTarget && gaps.some(([, end]) => end >= safeEnd);
 
     const needsAllTime = includeAllTime && !isAllTimeFresh && !store.allTimeComplete;
     if (gaps.length === 0 && !needsAllTime)
@@ -1042,12 +1055,12 @@ export function createProblemsClient({
 
     const ok = !hadError && !hitPageCap;
     if (ok) {
-      if (targetEnd >= safeEnd || needsAllTime) store.savedAt = nowImpl();
+      if (refreshedHead) store.savedAt = nowImpl();
       updateAllTimeComplete(store);
       if (store.allTimeComplete) {
         ensureAcIndexes(store);
         store.allTimeSolved = store.solvedSet.size;
-        store.allTimeSolvedSavedAt = nowImpl();
+        store.allTimeSolvedSavedAt = store.savedAt > 0 ? store.savedAt : nowImpl();
       }
     }
     return finishUserSync(username, store, ok, fetchedRequests, buildActivityRecord);
@@ -1073,7 +1086,9 @@ export function createProblemsClient({
       };
     }
     onFetchStart?.();
+    const safeEnd = Math.max(0, Math.floor(nowMs / 1000) - CRAWL_LAG_SEC);
     const targetEnd = Math.floor(nowMs / 1000) + 1;
+    const isHeadStale = store.savedAt <= 0 || nowMs - store.savedAt > cacheTtlMs;
     let gaps = store.allTimeComplete
       ? [[computeHeadRefreshStart(store), targetEnd]]
       : subtractCoveredRanges(
@@ -1081,9 +1096,10 @@ export function createProblemsClient({
           targetEnd,
           getEffectiveCoverage(store, nowMs, cacheTtlMs, forceRefresh)
         );
-    if (!store.allTimeComplete && forceRefresh && store.coveredRanges.length > 0) {
+    if (!store.allTimeComplete && (forceRefresh || isHeadStale) && store.coveredRanges.length > 0) {
       gaps = mergeRanges([...gaps, [computeHeadRefreshStart(store), targetEnd]]);
     }
+    const refreshedHead = gaps.some(([, end]) => end >= safeEnd);
     const res = await syncIntervals(username, store, gaps, {
       priority: 2,
       maxPages: maxAllTimePages,
@@ -1091,11 +1107,11 @@ export function createProblemsClient({
       onProgress: (s) => onProgress?.(buildSolvedProblemsRecord(s)),
     });
     if (res.ok) {
-      store.savedAt = nowImpl();
+      if (refreshedHead) store.savedAt = nowImpl();
       store.allTimeComplete = true;
       ensureAcIndexes(store);
       store.allTimeSolved = store.solvedSet.size;
-      store.allTimeSolvedSavedAt = store.savedAt;
+      store.allTimeSolvedSavedAt = store.savedAt > 0 ? store.savedAt : nowImpl();
     }
     return finishUserSync(username, store, res.ok, res.fetchedRequests, buildSolvedProblemsRecord);
   }
@@ -1162,25 +1178,19 @@ export function createProblemsClient({
       };
     }
     onFetchStart?.();
-    let fetchedRequests = 0;
-    let hadError = false;
-    let hitPageCap = false;
-    if (currentOldest != null) {
-      const head = await syncIntervals(
-        username,
-        store,
-        [[computeHeadRefreshStart(store), nowSec + 1]],
-        {
-          priority: 0,
-          maxPages: maxPagesPerGap,
-          signal,
-          onProgress: (s) => onProgress?.(buildUserSubmissionsRecord(s)),
-        }
-      );
-      fetchedRequests += head.fetchedRequests;
-      hadError = head.hadError;
-      hitPageCap = head.hitPageCap;
-    }
+    const headStart =
+      currentOldest != null
+        ? Math.max(currentOldest, computeHeadRefreshStart(store))
+        : nextOlderStart(null, nowSec);
+    const head = await syncIntervals(username, store, [[headStart, nowSec + 1]], {
+      priority: 0,
+      maxPages: maxPagesPerGap,
+      signal,
+      onProgress: (s) => onProgress?.(buildUserSubmissionsRecord(s)),
+    });
+    let fetchedRequests = head.fetchedRequests;
+    let hadError = head.hadError;
+    let hitPageCap = head.hitPageCap;
     if (!hadError && !hitPageCap) {
       const step = await stepBackwardWindows(username, store, nowSec, minCount, {
         signal,
